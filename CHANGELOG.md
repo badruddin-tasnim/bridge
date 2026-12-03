@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-03
+
+### Fixed
+- **macOS Hang & Main-Thread Freeze Fixes (Apple Silicon / macOS 15+):**
+  - Removed the synchronous `DispatchQueue.main.sync` deadlock around `AEDeterminePermissionToAutomateTarget` in [`MacMediaMonitor.swift`](mac-app/Sources/MacMediaMonitor.swift) (Automation prompts now run asynchronously on a utility queue and also gate Spotify, Apple Music, and VLC).
+  - Added exponential cooldown backoff (`30s → 120s → 480s → 600s`) after `MediaRemoteAdapter` stream failures, reduced helper retries (`8 → 3`), bounded `pkill` cleanup with a 1s timeout in [`MacMediaControlCLI.swift`](mac-app/Sources/MacMediaControlCLI.swift), and skipped browser AppleScript tab polling whenever Mac audio is idle.
+  - Moved macOS Accessibility notification polling, tree walks, and banner dismissal off `DispatchQueue.main` onto a dedicated serial `axQueue` in [`AXNotificationObserver.swift`](mac-app/Sources/AXNotificationObserver.swift), coalesced burst AX events, skipped scanning when no phone is connected, capped stored `AXUIElement` references, and added a thread-safe `activeNotificationsSnapshot()` in [`BridgeNotificationManager.swift`](mac-app/Sources/BridgeNotificationManager.swift).
+  - Replaced all blocking `Host.current().localizedName` reverse-DNS/mDNS calls with instantaneous `SCDynamicStoreCopyComputerName` (`getMacDeviceName()`, linking `SystemConfiguration`) in [`BridgeServer.swift`](mac-app/Sources/BridgeServer.swift), [`BridgeModel.swift`](mac-app/Sources/BridgeModel.swift), and [`mac-app/Makefile`](mac-app/Makefile), and fixed a `broadcastPayload` thread-safety race on `authenticatedConnections`.
+- **Connection Drops & Stuck "Connecting" Loop Fixes:**
+  - Added `NSLocalNetworkUsageDescription` and `NSBonjourServices` (`_clipboardsync._tcp`) to [`mac-app/Info.plist`](mac-app/Info.plist) for macOS 15+ Local Network Privacy compatibility.
+  - Moved the macOS heartbeat onto a `DispatchSourceTimer` on `networkQueue`, relaxed TCP keepalive (`15s / 5s / 3 / 30s`), heartbeat/read timeouts (`5s` ping, `20s` Mac reap, `25s` Android `soTimeout`), and unauthenticated handshake timeout (`15s`), stopped cancelling transient `.waiting(_)` connections, and stopped counting dropped TCP handshakes as brute-force password lockouts (while tagging real rate-limit denials as `"rate_limited"` so Android backs off cleanly instead of aborting auto-reconnect).
+  - Upgraded Android Bonjour discovery in [`NetworkSyncClient.kt`](android-app/app/src/main/java/com/link/clipboardsync/NetworkSyncClient.kt) with Android 14+ `registerServiceInfoCallback`, serialized pre-API-34 `resolveService`, `WifiManager.MulticastLock` during discovery, IPv4-preferred / local-IPv6-fallback address selection, `PrintWriter.checkError()` dead-socket detection, and capped reconnect backoff with periodic discovery refresh.
+
+### Security
+- Disabled cleartext HTTP (`android:usesCleartextTraffic="false"`) in [`AndroidManifest.xml`](android-app/app/src/main/AndroidManifest.xml) (all update checks use HTTPS; raw LAN TCP sockets are unaffected), added `-dontobfuscate` to [`proguard-rules.pro`](android-app/app/proguard-rules.pro) while keeping R8 code/resource shrinking to reduce AV false positives, and redacted plaintext Mac notification bodies from `NSLog` in [`AXNotificationObserver.swift`](mac-app/Sources/AXNotificationObserver.swift).
+
 ## [1.4.0] - 2026-11-23
 
 ### Added
@@ -97,7 +113,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Initial public release of Bridge for Android and macOS.
 - Two-way local-network text clipboard synchronization, Bonjour (`_clipboardsync._tcp`) discovery, and 6-digit / QR pairing.
 
-[Unreleased]: https://github.com/badruddin-tasnim/bridge/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/badruddin-tasnim/bridge/compare/v1.4.1...HEAD
+[1.4.1]: https://github.com/badruddin-tasnim/bridge/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/badruddin-tasnim/bridge/compare/v1.3.5...v1.4.0
 [1.3.5]: https://github.com/badruddin-tasnim/bridge/compare/v1.3.2...v1.3.5
 [1.3.2]: https://github.com/badruddin-tasnim/bridge/compare/v1.3.1...v1.3.2

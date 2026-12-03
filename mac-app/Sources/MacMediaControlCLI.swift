@@ -230,7 +230,7 @@ final class MacMediaControlCLI: MacMediaControlClientProviding {
     private var lineBuffer = Data()
     private var isStreamingActive = false
     private var retryCount = 0
-    private let maxRetries = 8
+    private let maxRetries = 3
     private var onUpdateHandler: ((MediaControlPayload?) -> Void)?
     private var onFailureHandler: (() -> Void)?
     private let customBinaryPath: String?
@@ -467,8 +467,20 @@ final class MacMediaControlCLI: MacMediaControlClientProviding {
         pkill.arguments = ["-f", "mediaremote-adapter.pl.*stream"]
         pkill.standardOutput = FileHandle.nullDevice
         pkill.standardError = FileHandle.nullDevice
-        try? pkill.run()
-        pkill.waitUntilExit()
+        let doneSem = DispatchSemaphore(value: 0)
+        pkill.terminationHandler = { _ in
+            doneSem.signal()
+        }
+        do {
+            try pkill.run()
+        } catch {
+            return
+        }
+        if doneSem.wait(timeout: .now() + 1.0) == .timedOut {
+            if pkill.isRunning {
+                pkill.terminate()
+            }
+        }
     }
 
     private func launchStreamProcessLocked() {
@@ -480,7 +492,9 @@ final class MacMediaControlCLI: MacMediaControlClientProviding {
             return
         }
         terminateStreamProcessLocked()
-        killOrphanedAdapterStreams()
+        if retryCount == 0 {
+            killOrphanedAdapterStreams()
+        }
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: backend.executablePath)
@@ -508,7 +522,7 @@ final class MacMediaControlCLI: MacMediaControlClientProviding {
                 guard let self, self.isStreamingActive else { return }
                 if self.retryCount < self.maxRetries {
                     self.retryCount += 1
-                    let delay = min(Double(self.retryCount) * 0.5, 3.0)
+                    let delay = min(pow(2.0, Double(self.retryCount - 1)), 4.0)
                     NSLog("[BridgeMacMedia] media-control stream exited; retrying (%d/%d) in %.1fs", self.retryCount, self.maxRetries, delay)
                     self.stateQueue.asyncAfter(deadline: .now() + delay) { [weak self] in
                         self?.launchStreamProcessLocked()
@@ -534,7 +548,7 @@ final class MacMediaControlCLI: MacMediaControlClientProviding {
             terminateStreamProcessLocked()
             if retryCount < maxRetries {
                 retryCount += 1
-                let delay = min(Double(retryCount) * 0.5, 3.0)
+                let delay = min(pow(2.0, Double(retryCount - 1)), 4.0)
                 stateQueue.asyncAfter(deadline: .now() + delay) { [weak self] in
                     self?.launchStreamProcessLocked()
                 }

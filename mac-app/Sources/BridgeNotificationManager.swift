@@ -6,7 +6,22 @@ public class BridgeNotificationManager: NSObject, ObservableObject, UNUserNotifi
 
     public static let shared = BridgeNotificationManager()
 
-    @Published public var activeNotifications: [BridgeNotification] = []
+    private let activeNotificationsLock = NSLock()
+    private var activeNotificationsShadow: [BridgeNotification] = []
+
+    @Published public var activeNotifications: [BridgeNotification] = [] {
+        didSet {
+            activeNotificationsLock.lock()
+            activeNotificationsShadow = activeNotifications
+            activeNotificationsLock.unlock()
+        }
+    }
+
+    public func activeNotificationsSnapshot() -> [BridgeNotification] {
+        activeNotificationsLock.lock()
+        defer { activeNotificationsLock.unlock() }
+        return activeNotificationsShadow
+    }
     @Published public var replyDrafts: [String: String] = [:]
     @Published public var isSystemNotificationAllowed: Bool = true
 

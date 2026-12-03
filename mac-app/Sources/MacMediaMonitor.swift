@@ -132,11 +132,24 @@ final class MacMediaMonitor {
             "com.vivaldi.Vivaldi": ("Vivaldi", "Vivaldi", false)
         ]
 
+        private enum AutomationPermissionState {
+            case granted
+            case prompting
+            case denied
+        }
+
+        private let permissionLock = NSLock()
         private var promptedBundleIds: Set<String> = []
+        private var loggedDeniedBundleIds: Set<String> = []
 
         func queryBrowserTabs(bundleId: String) -> BrowserQueryResult {
             guard let cfg = Self.browserConfigByBundleId[bundleId] else { return .none }
-            if !ensureAutomationPermission(bundleId: bundleId) {
+            switch ensureAutomationPermission(bundleId: bundleId) {
+            case .granted:
+                break
+            case .prompting:
+                return .none
+            case .denied:
                 return .permissionDenied
             }
             let scriptSource: String
@@ -220,35 +233,46 @@ final class MacMediaMonitor {
             return results.isEmpty ? .none : .found(results)
         }
 
-        private func ensureAutomationPermission(bundleId: String) -> Bool {
+        private func ensureAutomationPermission(bundleId: String) -> AutomationPermissionState {
             let target = NSAppleEventDescriptor(bundleIdentifier: bundleId)
-            guard let ptr = target.aeDesc else { return true }
+            guard let ptr = target.aeDesc else { return .granted }
             var desc = ptr.pointee
             let check = AEDeterminePermissionToAutomateTarget(&desc, typeWildCard, typeWildCard, false)
-            if check == noErr { return true }
+            if check == noErr { return .granted }
             if check == OSStatus(errAEEventWouldRequireUserConsent) {
-                if !promptedBundleIds.contains(bundleId) {
+                permissionLock.lock()
+                let shouldPrompt = !promptedBundleIds.contains(bundleId)
+                if shouldPrompt {
                     promptedBundleIds.insert(bundleId)
-                    var promptResult: OSStatus = OSStatus(errAEEventNotPermitted)
-                    let askBlock = {
-                        var mutableDesc = ptr.pointee
-                        promptResult = AEDeterminePermissionToAutomateTarget(&mutableDesc, typeWildCard, typeWildCard, true)
-                    }
-                    if Thread.isMainThread {
-                        askBlock()
-                    } else {
-                        DispatchQueue.main.sync(execute: askBlock)
-                    }
-                    NSLog("[BridgeMacMedia] Prompted Automation permission for %@ -> status %d", bundleId, promptResult)
-                    return promptResult == noErr
                 }
-                return false
+                permissionLock.unlock()
+
+                if shouldPrompt {
+                    // Never prompt synchronously on the main thread or on MacMediaMonitor.queue:
+                    // AEDeterminePermissionToAutomateTarget(..., true) blocks until the user responds.
+                    DispatchQueue.global(qos: .utility).async {
+                        let asyncTarget = NSAppleEventDescriptor(bundleIdentifier: bundleId)
+                        guard let asyncPtr = asyncTarget.aeDesc else { return }
+                        var mutableDesc = asyncPtr.pointee
+                        let promptResult = AEDeterminePermissionToAutomateTarget(&mutableDesc, typeWildCard, typeWildCard, true)
+                        NSLog("[BridgeMacMedia] Prompted Automation permission for %@ -> status %d", bundleId, promptResult)
+                    }
+                }
+                return .prompting
             }
             if check == OSStatus(errAEEventNotPermitted) {
-                NSLog("[BridgeMacMedia] Automation permission not permitted for %@ (enable in System Settings > Privacy & Security > Automation)", bundleId)
-                return false
+                permissionLock.lock()
+                let shouldLog = !loggedDeniedBundleIds.contains(bundleId)
+                if shouldLog {
+                    loggedDeniedBundleIds.insert(bundleId)
+                }
+                permissionLock.unlock()
+                if shouldLog {
+                    NSLog("[BridgeMacMedia] Automation permission not permitted for %@ (enable in System Settings > Privacy & Security > Automation)", bundleId)
+                }
+                return .denied
             }
-            return true
+            return .granted
         }
 
         func performPlayerAction(_ action: String, bundleId: String, positionMs: Int64?, deltaMs: Int64?) -> Bool {
@@ -343,6 +367,11 @@ final class MacMediaMonitor {
         }
 
         private func querySpotify() -> PlayerQueryResult {
+            switch ensureAutomationPermission(bundleId: "com.spotify.client") {
+            case .granted: break
+            case .prompting: return .inactive
+            case .denied: return .permissionDenied
+            }
             let source = """
             tell application "Spotify"
                 if player state is stopped then return "stopped"
@@ -391,6 +420,11 @@ final class MacMediaMonitor {
         }
 
         private func queryAppleMusic() -> PlayerQueryResult {
+            switch ensureAutomationPermission(bundleId: "com.apple.Music") {
+            case .granted: break
+            case .prompting: return .inactive
+            case .denied: return .permissionDenied
+            }
             let source = """
             tell application "Music"
                 if player state is stopped then return "stopped"
@@ -451,6 +485,11 @@ final class MacMediaMonitor {
         }
 
         private func queryVlc() -> PlayerQueryResult {
+            switch ensureAutomationPermission(bundleId: "org.videolan.vlc") {
+            case .granted: break
+            case .prompting: return .inactive
+            case .denied: return .permissionDenied
+            }
             let source = """
             tell application "VLC"
                 set isPlay to playing
@@ -538,6 +577,9 @@ final class MacMediaMonitor {
     private var latestUniversalPayload: MediaControlPayload?
     private var cachedUniversalArtwork: (rawHash: String, encoded: (hash: String, base64: String))?
     private var cachedAppNameByBundleId: [String: String] = [:]
+    private var universalStreamFailureCount = 0
+    private var universalStreamCooldownUntil: Date?
+    var clock: () -> Date = { Date() }
 
     init(
         backend: MacMediaMonitoringBackend = SystemBackend(),
@@ -574,6 +616,8 @@ final class MacMediaMonitor {
             self.timer?.cancel()
             self.timer = nil
             self.stopUniversalStreamLocked()
+            self.universalStreamFailureCount = 0
+            self.universalStreamCooldownUntil = nil
             self.lastSnapshot = MacMediaSnapshot()
             self.lastSentArtworkHash = nil
             self.lastBrowserVideoId = nil
@@ -587,7 +631,7 @@ final class MacMediaMonitor {
             if hasConnectedClientsProvider() {
                 ensureUniversalStreamIfAvailableLocked()
             }
-            if mediaControlClient.isAvailable && !hasReceivedUniversalEvent {
+            if mediaControlClient.isAvailable && !hasReceivedUniversalEvent && !isUniversalStreamInCooldownLocked() {
                 if let fetched = mediaControlClient.fetchCurrent() {
                     latestUniversalPayload = filterSelfPayload(fetched)
                     hasReceivedUniversalEvent = true
@@ -720,13 +764,34 @@ final class MacMediaMonitor {
         return durMs > 0 ? min(durMs, rawTarget) : rawTarget
     }
 
+    private func isUniversalStreamInCooldownLocked() -> Bool {
+        if let until = universalStreamCooldownUntil, until > clock() {
+            return true
+        }
+        return false
+    }
+
+    func ensureUniversalStreamForTesting() {
+        queue.sync {
+            ensureUniversalStreamIfAvailableLocked()
+        }
+    }
+
+    func isUniversalStreamInCooldownForTesting() -> Bool {
+        return queue.sync {
+            isUniversalStreamInCooldownLocked()
+        }
+    }
+
     private func ensureUniversalStreamIfAvailableLocked() {
-        guard mediaControlClient.isAvailable, !isUniversalStreamActive else { return }
+        guard mediaControlClient.isAvailable, !isUniversalStreamActive, !isUniversalStreamInCooldownLocked() else { return }
         isUniversalStreamActive = true
         mediaControlClient.startStreaming(
             onUpdate: { [weak self] payload in
                 self?.queue.async { [weak self] in
                     guard let self, self.isRunning else { return }
+                    self.universalStreamFailureCount = 0
+                    self.universalStreamCooldownUntil = nil
                     self.hasReceivedUniversalEvent = true
                     self.latestUniversalPayload = self.filterSelfPayload(payload)
                     self.pollAndBroadcast(force: false)
@@ -738,6 +803,10 @@ final class MacMediaMonitor {
                     self.isUniversalStreamActive = false
                     self.hasReceivedUniversalEvent = false
                     self.latestUniversalPayload = nil
+                    self.universalStreamFailureCount += 1
+                    let backoffSeconds = min(600.0, 30.0 * pow(4.0, Double(max(0, self.universalStreamFailureCount - 1))))
+                    self.universalStreamCooldownUntil = self.clock().addingTimeInterval(backoffSeconds)
+                    NSLog("[BridgeMacMedia] Universal media stream cooling down for %.0fs (failure #%d)", backoffSeconds, self.universalStreamFailureCount)
                     self.pollAndBroadcast(force: false)
                 }
             }
@@ -966,6 +1035,13 @@ final class MacMediaMonitor {
     }
 
     private func captureBrowserYouTubeSnapshot(running: Set<String>, audioActive: Bool) -> MacMediaSnapshot? {
+        // Avoid querying every open browser tab via AppleScript when no audio is playing
+        // and there is no previously tracked YouTube tab to check pause state for.
+        guard audioActive || lastBrowserVideoId != nil else {
+            lastBrowserMediaSnapshot = nil
+            return nil
+        }
+
         let browserBundles = [
             "com.brave.Browser",
             "com.google.Chrome",
