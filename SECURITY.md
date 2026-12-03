@@ -37,7 +37,7 @@
 - **Per-IP Exponential Lockout:** 5 failed handshake attempts from an IP within 60 seconds trigger a 60-second lockout, doubling exponentially on consecutive violations up to 960 seconds (`16x`).
 - **Global Handshake Rate-Limiting:** 10 failed handshake attempts across all IPs within 60 seconds trigger a 30-second global handshake lockout (`globalLockoutUntil`).
 - **Anti-Replay Nonce Caching:** Caches up to 256 recent `clientNonce` values to reject replayed `hello` packets.
-- **Unauthenticated Handshake Timeout:** Unauthenticated sockets that do not complete the SPEKE handshake within 8 seconds are disconnected.
+- **Unauthenticated Handshake Timeout:** Unauthenticated sockets that do not complete the SPEKE handshake within 15 seconds are disconnected.
 - **Memory & Connection Bounds:** Unauthenticated sockets are limited to 8 KB buffers and 4 concurrent unauthenticated connections (8 total concurrent connections).
 
 ### 5. Encrypted File & Folder Transfers
