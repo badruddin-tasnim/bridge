@@ -13,13 +13,18 @@ public class AXNotificationObserver: ObservableObject {
     @Published public var isAccessibilityTrusted: Bool = AXIsProcessTrusted()
 
     public var onNotificationCaptured: ((BridgeNotification) -> Void)?
+    public var hasConnectedClientsProvider: () -> Bool = { true }
 
+    private let axQueue = DispatchQueue(label: "com.link.bridge.axObserver", qos: .utility)
     private var observer: AXObserver?
     private var observerSource: CFRunLoopSource?
     private var isObserving = false
     private var recentAlertHashes = Set<String>()
-    private var activeCardElements = [String: AXUIElement]() // id -> AXUIElement
+    private var activeCardElements = [String: AXUIElement]() // id -> AXUIElement (accessed on axQueue)
+    private var activeCardOrder = [String]()
+    private static let maxActiveCardElements = 50
     private var pollSourceTimer: DispatchSourceTimer?
+    private var pendingScanWorkItem: DispatchWorkItem?
     private var tickCount = 0
     private var iconCache = [String: String]()
 
@@ -49,76 +54,112 @@ public class AXNotificationObserver: ObservableObject {
 
     public func checkTrustNow() {
         let trusted = AXIsProcessTrusted()
-        if self.isAccessibilityTrusted != trusted {
-            self.isAccessibilityTrusted = trusted
-            logDebugAX("checkTrustNow: Trust changed to \(trusted)")
+        if Thread.isMainThread {
+            if self.isAccessibilityTrusted != trusted {
+                self.isAccessibilityTrusted = trusted
+                logDebugAX("checkTrustNow: Trust changed to \(trusted)")
+            }
+            if trusted {
+                self.checkObserverHealthOnMain()
+            }
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if self.isAccessibilityTrusted != trusted {
+                    self.isAccessibilityTrusted = trusted
+                    logDebugAX("checkTrustNow: Trust changed to \(trusted)")
+                }
+                if trusted {
+                    self.checkObserverHealthOnMain()
+                }
+            }
         }
         if trusted {
-            checkObserverHealth()
             scanActiveNotificationWindows()
         }
     }
 
     public func start() {
-        if isObserving { return }
-        isObserving = true
+        axQueue.async { [weak self] in
+            guard let self, !self.isObserving else { return }
+            self.isObserving = true
 
-        self.isAccessibilityTrusted = AXIsProcessTrusted()
-        logDebugAX("start() called. isAccessibilityTrusted=\(isAccessibilityTrusted)")
+            let trusted = AXIsProcessTrusted()
+            logDebugAX("start() called. isAccessibilityTrusted=\(trusted)")
 
-        if isAccessibilityTrusted {
-            startObservingNotificationCenter()
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if self.isAccessibilityTrusted != trusted {
+                    self.isAccessibilityTrusted = trusted
+                }
+                if trusted {
+                    self.startObservingNotificationCenterOnMain()
+                }
+            }
+
+            self.pollSourceTimer?.cancel()
+            let timer = DispatchSource.makeTimerSource(queue: self.axQueue)
+            timer.schedule(deadline: .now() + 0.5, repeating: 2.0)
+            timer.setEventHandler { [weak self] in
+                self?.periodicCheckLocked()
+            }
+            timer.resume()
+            self.pollSourceTimer = timer
         }
-
-        pollSourceTimer?.cancel()
-        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.main)
-        timer.schedule(deadline: .now() + 0.5, repeating: 1.5)
-        timer.setEventHandler { [weak self] in
-            self?.periodicCheck()
-        }
-        timer.resume()
-        self.pollSourceTimer = timer
     }
 
     public func stop() {
-        pollSourceTimer?.cancel()
-        pollSourceTimer = nil
+        axQueue.async { [weak self] in
+            guard let self else { return }
+            self.pollSourceTimer?.cancel()
+            self.pollSourceTimer = nil
+            self.pendingScanWorkItem?.cancel()
+            self.pendingScanWorkItem = nil
+            self.isObserving = false
 
-        if observer != nil, let src = observerSource {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), src, .commonModes)
-            self.observer = nil
-            self.observerSource = nil
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if self.observer != nil, let src = self.observerSource {
+                    CFRunLoopRemoveSource(CFRunLoopGetMain(), src, .commonModes)
+                    self.observer = nil
+                    self.observerSource = nil
+                }
+            }
         }
-        isObserving = false
     }
 
-    private func periodicCheck() {
+    private func periodicCheckLocked() {
         let trusted = AXIsProcessTrusted()
         tickCount += 1
         if tickCount % 5 == 0 {
             logDebugAX("periodicCheck heartbeat: trusted=\(trusted)")
         }
 
-        if self.isAccessibilityTrusted != trusted {
-            self.isAccessibilityTrusted = trusted
-            logDebugAX("Accessibility trust changed to: \(trusted)")
-            NSLog("[AXNotifObserver] Accessibility trust changed to: \(trusted)")
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if self.isAccessibilityTrusted != trusted {
+                self.isAccessibilityTrusted = trusted
+                logDebugAX("Accessibility trust changed to: \(trusted)")
+                NSLog("[AXNotifObserver] Accessibility trust changed to: \(trusted)")
+            }
+            if trusted {
+                self.checkObserverHealthOnMain()
+            }
         }
 
-        if trusted {
-            checkObserverHealth()
-            scanActiveNotificationWindows()
+        if trusted && hasConnectedClientsProvider() {
+            scanActiveNotificationWindowsLocked()
         }
     }
 
-    private func checkObserverHealth() {
+    private func checkObserverHealthOnMain() {
         guard AXIsProcessTrusted() else { return }
         if observer == nil {
-            startObservingNotificationCenter()
+            startObservingNotificationCenterOnMain()
         }
     }
 
-    private func startObservingNotificationCenter() {
+    private func startObservingNotificationCenterOnMain() {
         let targetBundleIds = [
             "com.apple.notificationcenterui",
             "com.apple.UserNotificationCenter"
@@ -175,12 +216,25 @@ public class AXNotificationObserver: ObservableObject {
 
     private func handleAXEvent(element: AXUIElement, notification: String) {
         logDebugAX("handleAXEvent received: \(notification)")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            self?.scanActiveNotificationWindows()
+        axQueue.async { [weak self] in
+            guard let self, self.isObserving, self.hasConnectedClientsProvider() else { return }
+            self.pendingScanWorkItem?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.isObserving, self.hasConnectedClientsProvider() else { return }
+                self.scanActiveNotificationWindowsLocked()
+            }
+            self.pendingScanWorkItem = work
+            self.axQueue.asyncAfter(deadline: .now() + 0.15, execute: work)
         }
     }
 
     public func scanActiveNotificationWindows() {
+        axQueue.async { [weak self] in
+            self?.scanActiveNotificationWindowsLocked()
+        }
+    }
+
+    private func scanActiveNotificationWindowsLocked() {
         guard AXIsProcessTrusted() else { return }
 
         let targetBundleIds = [
@@ -291,7 +345,8 @@ public class AXNotificationObserver: ObservableObject {
         }
 
         // 2. Filter out phone-app echoes and notifications already mirrored from Android
-        let isMirroredFromPhone = BridgeNotificationManager.shared.activeNotifications.contains { phoneNotif in
+        let mirroredNotifications = BridgeNotificationManager.shared.activeNotificationsSnapshot()
+        let isMirroredFromPhone = mirroredNotifications.contains { phoneNotif in
             let pApp = phoneNotif.app?.lowercased() ?? ""
             let pTitle = phoneNotif.title?.lowercased() ?? ""
             let pText = phoneNotif.text?.lowercased() ?? ""
@@ -317,6 +372,11 @@ public class AXNotificationObserver: ObservableObject {
 
         let notifId = "mac_\(Int(Date().timeIntervalSince1970))_\(abs(signature.hashValue % 10000))"
         activeCardElements[notifId] = window
+        activeCardOrder.append(notifId)
+        while activeCardOrder.count > Self.maxActiveCardElements {
+            let evicted = activeCardOrder.removeFirst()
+            activeCardElements.removeValue(forKey: evicted)
+        }
 
         // Retrieve scaled 96x96 PNG base64 icon
         let iconBase64 = getAppIconBase64(appName: appName)
@@ -332,9 +392,12 @@ public class AXNotificationObserver: ObservableObject {
             timestamp: Int64(Date().timeIntervalSince1970 * 1000)
         )
 
-        logDebugAX("Captured Mac Notification: [\(appName)] \(title): \(body) (iconLen=\(iconBase64?.count ?? 0))")
-        NSLog("[AXNotifObserver] Captured Mac Notification: [\(appName)] \(title): \(body)")
-        onNotificationCaptured?(notif)
+        logDebugAX("Captured Mac Notification: [\(appName)] (iconLen=\(iconBase64?.count ?? 0))")
+        NSLog("[AXNotifObserver] Captured Mac notification from %@", appName)
+        let callback = onNotificationCaptured
+        DispatchQueue.main.async {
+            callback?(notif)
+        }
     }
 
     private func extractTexts(from element: AXUIElement, into results: inout [String], depth: Int) {
@@ -471,17 +534,21 @@ public class AXNotificationObserver: ObservableObject {
     }
 
     public func dismissMacNotification(id: String) {
-        guard let window = activeCardElements[id] else {
-            dismissAnyActiveBanner()
-            return
-        }
+        axQueue.async { [weak self] in
+            guard let self else { return }
+            guard let window = self.activeCardElements[id] else {
+                self.dismissAnyActiveBanner()
+                return
+            }
 
-        if performCloseAction(on: window) {
-            activeCardElements.removeValue(forKey: id)
-            logDebugAX("Successfully dismissed Mac banner \(id)")
-            NSLog("[AXNotifObserver] Successfully dismissed Mac banner \(id)")
-        } else {
-            dismissAnyActiveBanner()
+            if self.performCloseAction(on: window) {
+                self.activeCardElements.removeValue(forKey: id)
+                self.activeCardOrder.removeAll { $0 == id }
+                logDebugAX("Successfully dismissed Mac banner \(id)")
+                NSLog("[AXNotifObserver] Successfully dismissed Mac banner %@", id)
+            } else {
+                self.dismissAnyActiveBanner()
+            }
         }
     }
 

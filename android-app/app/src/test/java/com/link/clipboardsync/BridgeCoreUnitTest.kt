@@ -10,6 +10,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.math.BigInteger
+import java.net.InetAddress
 import java.security.MessageDigest
 import java.security.SecureRandom
 import javax.crypto.AEADBadTagException
@@ -707,5 +708,36 @@ class BridgeCoreUnitTest {
                 viewId = ""
             )
         )
+    }
+
+    @Test
+    fun bonjourAddressSelection_prefersPrivateIpv4AndFallsBackToLocalIpv6() {
+        // When IPv6 appears before IPv4 (common on Android 14+ mDNS), prefer private IPv4
+        val mixed = listOf("fe80::1%wlan0", "8.8.8.8", "192.168.1.42")
+        assertEquals("192.168.1.42", NetworkSyncClient.selectPreferredHostString(mixed))
+
+        val mixedAddrs = listOf(
+            InetAddress.getByName("fe80::1"),
+            InetAddress.getByName("1.1.1.1"),
+            InetAddress.getByName("10.0.0.25")
+        )
+        assertEquals("10.0.0.25", NetworkSyncClient.selectPreferredAddress(mixedAddrs))
+
+        // When only local/private IPv6 is returned, accept it instead of stalling forever on "Connecting"
+        val ipv6Only = listOf("8.8.8.8", "fe80::1234:5678%wlan0")
+        assertEquals("fe80::1234:5678%wlan0", NetworkSyncClient.selectPreferredHostString(ipv6Only))
+
+        // Public-only addresses must always be rejected
+        val publicOnly = listOf("8.8.8.8", "2001:4860:4860::8888", null, "")
+        assertNull(NetworkSyncClient.selectPreferredHostString(publicOnly))
+    }
+
+    @Test
+    fun reconnectBackoff_capsCleanlyAtFiveSeconds() {
+        assertEquals(1500L, NetworkSyncClient.computeReconnectDelayMs(0))
+        assertEquals(1500L, NetworkSyncClient.computeReconnectDelayMs(1))
+        assertEquals(3000L, NetworkSyncClient.computeReconnectDelayMs(2))
+        assertEquals(5000L, NetworkSyncClient.computeReconnectDelayMs(3))
+        assertEquals(5000L, NetworkSyncClient.computeReconnectDelayMs(25))
     }
 }

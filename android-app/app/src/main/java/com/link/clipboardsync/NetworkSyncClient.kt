@@ -3,9 +3,11 @@ package com.link.clipboardsync
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
+import androidx.annotation.RequiresApi
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.IOException
@@ -13,13 +15,17 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.io.PrintWriter
 import java.math.BigInteger
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.ArrayDeque
 import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
@@ -285,6 +291,32 @@ class NetworkSyncClient(private val context: Context) {
                 else -> false
             }
         }
+
+        fun selectPreferredHostString(candidates: List<String?>): String? {
+            val valid = candidates
+                .mapNotNull { it?.trim()?.takeIf { s -> s.isNotEmpty() && isPrivateLocalAddress(s) } }
+            if (valid.isEmpty()) return null
+            // Prefer private IPv4 when available; fall back to local/private IPv6 (avoids
+            // getting stuck on "Connecting" when mDNS resolves IPv6 first).
+            return valid.firstOrNull { !it.contains(":") } ?: valid.first()
+        }
+
+        fun selectPreferredAddress(addresses: List<InetAddress>): String? {
+            val validIpv4 = addresses
+                .filterIsInstance<Inet4Address>()
+                .mapNotNull { it.hostAddress?.trim() }
+                .firstOrNull { isPrivateLocalAddress(it) }
+            if (validIpv4 != null) return validIpv4
+            return selectPreferredHostString(addresses.map { it.hostAddress })
+        }
+
+        fun computeReconnectDelayMs(failedAttempts: Int): Long {
+            return when {
+                failedAttempts <= 1 -> 1500L
+                failedAttempts == 2 -> 3000L
+                else -> 5000L
+            }
+        }
     }
 
     interface SyncListener {
@@ -323,8 +355,14 @@ class NetworkSyncClient(private val context: Context) {
     private var failedAttempts: Int = 0
 
     // mDNS Discovery
+    private val discoveryExecutor = Executors.newSingleThreadExecutor()
+    private val reconnectWaitLock = Object()
     private var nsdManager: NsdManager? = null
     private var discoveryListener: NsdManager.DiscoveryListener? = null
+    private var multicastLock: WifiManager.MulticastLock? = null
+    private val resolveQueue = ArrayDeque<NsdServiceInfo>()
+    private var isResolvingLegacy = false
+    private var api34ServiceCallbacks: MutableList<Any>? = null
     @Volatile private var isDiscovering = false
 
     fun isConnected(): Boolean = authenticated && sessionCipher != null && socket?.isClosed == false
@@ -369,6 +407,7 @@ class NetworkSyncClient(private val context: Context) {
         } else {
             stopDiscovery()
         }
+        wakeReconnectWait()
         connectLoop()
     }
 
@@ -378,9 +417,28 @@ class NetworkSyncClient(private val context: Context) {
         stopDiscovery()
         stopHeartbeat()
         disconnectSocket()
+        wakeReconnectWait()
         readThread?.interrupt()
         readThread = null
         notifyConnectionStatusChanged(false, null)
+    }
+
+    private fun wakeReconnectWait() {
+        synchronized(reconnectWaitLock) {
+            reconnectWaitLock.notifyAll()
+        }
+    }
+
+    private fun waitWithWakeup(durationMs: Long): Boolean {
+        if (durationMs <= 0L) return true
+        synchronized(reconnectWaitLock) {
+            return try {
+                reconnectWaitLock.wait(durationMs)
+                true
+            } catch (_: InterruptedException) {
+                false
+            }
+        }
     }
 
     private fun stopWithSignal(signalType: String, clearPairingCode: Boolean, hostOnNotify: String?) {
@@ -398,6 +456,7 @@ class NetworkSyncClient(private val context: Context) {
                 Thread.sleep(100)
             } catch (ignored: Exception) {}
             disconnectSocket()
+            wakeReconnectWait()
             oldThread?.interrupt()
             notifyConnectionStatusChanged(false, hostOnNotify)
         }.start()
@@ -473,11 +532,14 @@ class NetworkSyncClient(private val context: Context) {
 
     private fun writeEncrypted(jsonString: String) {
         synchronized(this) {
-            val out = writer ?: return
-            val cipher = sessionCipher ?: return
+            val out = writer ?: throw IOException("Socket writer is closed")
+            val cipher = sessionCipher ?: throw IOException("Session cipher unavailable")
             val encryptedLine = cipher.seal(jsonString)
             out.println(encryptedLine)
             out.flush()
+            if (out.checkError()) {
+                throw IOException("Failed writing encrypted frame to socket")
+            }
         }
     }
 
@@ -491,10 +553,10 @@ class NetworkSyncClient(private val context: Context) {
                 try {
                     writeEncrypted(ClipboardPayload(type = "ping"))
                     heartbeatTick++
-                    if (heartbeatTick % 3 == 0) {
+                    if (heartbeatTick % 2 == 0) {
                         BridgeNotificationListenerService.instance?.syncActiveIdsOnly()
                     }
-                    if (heartbeatTick % 20 == 0) {
+                    if (heartbeatTick % 12 == 0) {
                         DeviceStatusMonitor.sendCurrentStatus(context, force = true)
                     }
                 } catch (e: Exception) {
@@ -503,7 +565,7 @@ class NetworkSyncClient(private val context: Context) {
                     notifyConnectionStatusChanged(false, currentHost)
                 }
             }
-        }, 3, 3, TimeUnit.SECONDS)
+        }, 5, 5, TimeUnit.SECONDS)
     }
 
     private fun stopHeartbeat() {
@@ -547,22 +609,19 @@ class NetworkSyncClient(private val context: Context) {
                         failedAttempts++
                         notifyConnectionFailed(failedAttempts)
                     }
-                    try {
-                        Thread.sleep(1500)
-                    } catch (ignored: InterruptedException) {
-                        break
-                    }
+                    if (!waitWithWakeup(1500)) break
                     continue
                 }
                 discoveryWaitCount = 0
+                var rateLimitedThisAttempt = false
 
                 try {
                     log("Connecting to Mac at $host:$currentPort...")
                     val s = Socket()
-                    s.connect(InetSocketAddress(host, currentPort), 3500)
+                    s.connect(InetSocketAddress(host, currentPort), 5000)
                     s.tcpNoDelay = true
                     s.keepAlive = true
-                    s.soTimeout = 7500 // Detect dropped / sleeping host within 7.5s
+                    s.soTimeout = 25000 // Tolerate Wi-Fi roam / Doze jitter while still detecting sleeping host
 
                     val out = PrintWriter(OutputStreamWriter(s.getOutputStream(), Charsets.UTF_8), true)
                     val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.UTF_8))
@@ -662,6 +721,11 @@ class NetworkSyncClient(private val context: Context) {
                                         BridgeNotificationListenerService.instance?.syncActiveNotifications()
                                     }
                                     "denied" -> {
+                                        if (payload.text.equals("rate_limited", ignoreCase = true)) {
+                                            log("Mac temporarily rate-limited handshake; backing off before retry.")
+                                            rateLimitedThisAttempt = true
+                                            break
+                                        }
                                         log("Mac rejected the pairing code.")
                                         isRunning.set(false)
                                         notifyPairingResult(false, null)
@@ -771,12 +835,13 @@ class NetworkSyncClient(private val context: Context) {
                 }
 
                 if (isRunning.get()) {
-                    if (!isDiscovering) {
+                    if (failedAttempts > 0 && failedAttempts % 3 == 0) {
+                        restartDiscovery()
+                    } else if (!isDiscovering) {
                         startDiscovery()
                     }
-                    try {
-                        Thread.sleep(1500)
-                    } catch (ignored: InterruptedException) {
+                    val delayMs = if (rateLimitedThisAttempt) 5000L else computeReconnectDelayMs(failedAttempts)
+                    if (!waitWithWakeup(delayMs)) {
                         break
                     }
                 }
@@ -857,10 +922,148 @@ class NetworkSyncClient(private val context: Context) {
 
     // MARK: - Bonjour / mDNS Discovery
 
+    private fun acquireMulticastLock() {
+        try {
+            if (multicastLock?.isHeld == true) return
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+            multicastLock = wm.createMulticastLock("Bridge::MdnsLock").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not acquire MulticastLock: ${e.message}")
+        }
+    }
+
+    private fun releaseMulticastLock() {
+        try {
+            if (multicastLock?.isHeld == true) {
+                multicastLock?.release()
+            }
+        } catch (_: Exception) {}
+        multicastLock = null
+    }
+
+    private fun restartDiscovery() {
+        stopDiscovery()
+        startDiscovery()
+    }
+
+    private fun applyResolvedService(host: String?, port: Int) {
+        if (host.isNullOrBlank() || !isPrivateLocalAddress(host) || port !in 1024..65535) {
+            return
+        }
+        val changed = (currentHost != host || currentPort != port)
+        log("Found Mac candidate at $host:$port")
+        currentHost = host
+        currentPort = port
+        failedAttempts = 0
+        stopDiscovery()
+        if (!pairCode.isNullOrBlank()) {
+            if (changed || !isConnected()) {
+                wakeReconnectWait()
+                connectLoop()
+            }
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private object Api34NsdHelper {
+        fun registerCallback(
+            manager: NsdManager,
+            service: NsdServiceInfo,
+            executor: Executor,
+            onResolved: (host: String?, port: Int) -> Unit
+        ): NsdManager.ServiceInfoCallback {
+            val cb = object : NsdManager.ServiceInfoCallback {
+                override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
+                    Log.w(TAG, "API 34 service info callback registration failed: $errorCode")
+                }
+
+                override fun onServiceUpdated(serviceInfo: NsdServiceInfo) {
+                    val preferredHost = selectPreferredAddress(serviceInfo.hostAddresses)
+                    val port = serviceInfo.port
+                    if (preferredHost != null && port in 1024..65535) {
+                        onResolved(preferredHost, port)
+                    }
+                }
+
+                override fun onServiceLost() {
+                    // Handled by discovery listener
+                }
+
+                override fun onServiceInfoCallbackUnregistered() {
+                    // No-op
+                }
+            }
+            manager.registerServiceInfoCallback(service, executor, cb)
+            return cb
+        }
+
+        fun unregisterAll(manager: NsdManager?, callbacks: MutableList<Any>?) {
+            if (manager == null || callbacks == null) return
+            for (item in callbacks.toList()) {
+                try {
+                    manager.unregisterServiceInfoCallback(item as NsdManager.ServiceInfoCallback)
+                } catch (_: Exception) {}
+            }
+            callbacks.clear()
+        }
+    }
+
+    private fun enqueueLegacyResolve(service: NsdServiceInfo) {
+        discoveryExecutor.execute {
+            if (!isDiscovering) return@execute
+            if (resolveQueue.size < 8) {
+                resolveQueue.addLast(service)
+            }
+            drainLegacyResolveQueue()
+        }
+    }
+
+    private fun drainLegacyResolveQueue() {
+        if (isResolvingLegacy || !isDiscovering) return
+        val next = resolveQueue.pollFirst() ?: return
+        val manager = nsdManager ?: return
+        isResolvingLegacy = true
+        try {
+            @Suppress("DEPRECATION")
+            manager.resolveService(next, object : NsdManager.ResolveListener {
+                override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                    log("Resolve failed: error code $errorCode")
+                    discoveryExecutor.execute {
+                        isResolvingLegacy = false
+                        drainLegacyResolveQueue()
+                    }
+                }
+
+                override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
+                    @Suppress("DEPRECATION")
+                    val host = selectPreferredHostString(listOf(serviceInfo.host?.hostAddress))
+                    val port = serviceInfo.port
+                    discoveryExecutor.execute {
+                        isResolvingLegacy = false
+                        if (host != null && port in 1024..65535) {
+                            applyResolvedService(host, port)
+                        } else {
+                            drainLegacyResolveQueue()
+                        }
+                    }
+                }
+            })
+        } catch (e: Exception) {
+            log("Resolve exception: ${e.message}")
+            isResolvingLegacy = false
+            drainLegacyResolveQueue()
+        }
+    }
+
     fun startDiscovery() {
         if (isDiscovering) return
         try {
-            nsdManager = context.getSystemService(Context.NSD_SERVICE) as NsdManager
+            acquireMulticastLock()
+            val manager = context.getSystemService(Context.NSD_SERVICE) as NsdManager
+            nsdManager = manager
             discoveryListener = object : NsdManager.DiscoveryListener {
                 override fun onDiscoveryStarted(regType: String) {
                     isDiscovering = true
@@ -869,26 +1072,23 @@ class NetworkSyncClient(private val context: Context) {
 
                 override fun onServiceFound(service: NsdServiceInfo) {
                     if (!service.serviceType.contains("_clipboardsync")) return
-                    nsdManager?.resolveService(service, object : NsdManager.ResolveListener {
-                        override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
-                            log("Resolve failed: error code $errorCode")
-                        }
-
-                        override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
-                            val host = serviceInfo.host?.hostAddress
-                            val port = serviceInfo.port
-                            if (!host.isNullOrBlank() && !host.contains(":") && isPrivateLocalAddress(host) && port in 1024..65535) {
-                                log("Found Mac candidate at $host:$port")
-                                currentHost = host
-                                currentPort = port
-                                failedAttempts = 0
-                                stopDiscovery()
-                                if (!pairCode.isNullOrBlank()) {
-                                    connectLoop()
-                                }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        try {
+                            val cb = Api34NsdHelper.registerCallback(manager, service, discoveryExecutor) { host, port ->
+                                applyResolvedService(host, port)
                             }
+                            synchronized(this@NetworkSyncClient) {
+                                if (api34ServiceCallbacks == null) {
+                                    api34ServiceCallbacks = mutableListOf()
+                                }
+                                api34ServiceCallbacks?.add(cb)
+                            }
+                        } catch (e: Exception) {
+                            log("API 34 resolve failed: ${e.message}")
                         }
-                    })
+                    } else {
+                        enqueueLegacyResolve(service)
+                    }
                 }
 
                 override fun onServiceLost(service: NsdServiceInfo) {
@@ -902,6 +1102,7 @@ class NetworkSyncClient(private val context: Context) {
                 override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
                     log("Bonjour discovery failed: $errorCode")
                     isDiscovering = false
+                    releaseMulticastLock()
                 }
 
                 override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
@@ -909,19 +1110,32 @@ class NetworkSyncClient(private val context: Context) {
                 }
             }
 
-            nsdManager?.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, discoveryListener)
+            manager.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, discoveryListener)
         } catch (e: Exception) {
             log("Failed to start Bonjour discovery: ${e.message}")
+            releaseMulticastLock()
         }
     }
 
     private fun stopDiscovery() {
-        val l = discoveryListener ?: return
-        try {
-            nsdManager?.stopServiceDiscovery(l)
-        } catch (ignored: Exception) {}
-        discoveryListener = null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            synchronized(this) {
+                Api34NsdHelper.unregisterAll(nsdManager, api34ServiceCallbacks)
+            }
+        }
+        discoveryExecutor.execute {
+            resolveQueue.clear()
+            isResolvingLegacy = false
+        }
+        val l = discoveryListener
+        if (l != null) {
+            try {
+                nsdManager?.stopServiceDiscovery(l)
+            } catch (ignored: Exception) {}
+            discoveryListener = null
+        }
         isDiscovering = false
+        releaseMulticastLock()
     }
 
     private fun log(msg: String) {

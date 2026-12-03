@@ -9,7 +9,7 @@
 A lightweight, native open-source bridge linking your **Android phone** and your **Mac** over your local Wi-Fi network—with zero cloud accounts, zero telemetry, and zero latency.
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-v1.4.0-C8F135?style=for-the-badge&labelColor=0E0F12" alt="Version 1.4.0" />
+  <img src="https://img.shields.io/badge/Version-v1.4.1-C8F135?style=for-the-badge&labelColor=0E0F12" alt="Version 1.4.1" />
   <img src="https://img.shields.io/badge/Android-Kotlin-C8F135?style=for-the-badge&logo=android&logoColor=C8F135&labelColor=0E0F12" alt="Android Kotlin" />
   <img src="https://img.shields.io/badge/macOS-Swift_%26_SwiftUI-C8F135?style=for-the-badge&logo=apple&logoColor=C8F135&labelColor=0E0F12" alt="macOS Swift" />
   <img src="https://img.shields.io/badge/Network-100%25_Local_LAN-181B20?style=for-the-badge&labelColor=0E0F12&color=C8F135" alt="100% Local LAN" />
@@ -17,7 +17,7 @@ A lightweight, native open-source bridge linking your **Android phone** and your
 </p>
 
 <p align="center">
-  <a href="#-whats-new-in-v140">What's New in v1.4.0</a> •
+  <a href="#-whats-new-in-v141">What's New in v1.4.1</a> •
   <a href="#-key-features">Key Features</a> •
   <a href="#-getting-started">Getting Started</a> •
   <a href="#-pairing--multi-device-connection">Pairing & Multi-Device</a> •
@@ -45,14 +45,13 @@ A lightweight, native open-source bridge linking your **Android phone** and your
 
 ---
 
-## ⚡ What's New in v1.4.0
+## ⚡ What's New in v1.4.1
 
-Bridge **v1.4.0** introduces pure in-app Android-to-Mac phone mirroring, native-style macOS call notifications with live call duration, bidirectional media & device controls, and Android 14 clipboard reliability fixes:
+Bridge **v1.4.1** is a focused stability and reliability release (building on **v1.4.0**'s In-App Phone Mirroring, Calls on Mac, and Bidirectional Media & Device Controls) targeting macOS 15+ / Apple Silicon Macs and flaky Wi-Fi networks:
 
-- **In-App Phone Mirroring (Zero ADB Required)** — Stream your phone's display via hardware H.264 (`MediaProjection` → Apple `VideoToolbox`) into a borderless iPhone Mirroring-style macOS window with hover-reveal controls, trackpad swipes, Mac keyboard input (`⌘C`, `⌘X`, `⌘V`, `⌘A`, `⌘1`–`⌘4`), auto-hidden phone keyboard, and physical phone screen dimming—secured end-to-end with one-way SHA-256 handshake proofs and per-frame **AES-256-GCM** encryption.
-- **Calls on Mac with Live Duration & Multi-App Controls** — Displays real caller names from cellular calls and VoIP apps (Telegram, Messenger, WhatsApp) in a native macOS Notification Center frosted banner with a live `MM:SS` timer, **Accept**, **Decline**, **Silence**, and active **Mute / End Call** buttons, plus automatic pause for playing Mac media.
-- **Bidirectional Universal Now Playing & Remote Device Controls** — View and control Android media from your Mac, or control universal Mac media playback (bundled `MediaRemoteAdapter`, Spotify, Apple Music, VLC, and browser YouTube tabs), Mac mute/volume, and live Mac battery telemetry directly from Android.
-- **Quick Controls, Low-Battery Alerts, Launch at Login & Clipboard Sync Fixes** — Added remote **Sound / Vibrate / Silent**, **DND**, and **Ring Phone** beacon controls, optional ≤ 15% phone low-battery alerts, macOS Launch at Login, and reliable Android 13/14 / One UI 6 background copy sync.
+- **Eliminated macOS Hangs & Main-Thread Stalls** — Fixed the synchronous main-thread Automation permission deadlock, moved Accessibility notification scanning off the main thread onto a coalesced background queue, added exponential cooldown backoff for `MediaRemoteAdapter` helper failures, skipped idle browser AppleScript tab polling, and replaced blocking `Host.current()` DNS lookups with instant `SCDynamicStoreCopyComputerName`.
+- **Rock-Solid Wi-Fi & Bonjour Connectivity** — Added `NSLocalNetworkUsageDescription` and `NSBonjourServices` (`_clipboardsync._tcp`) for macOS 15+ Local Network Privacy, moved the Mac heartbeat onto `networkQueue`, relaxed TCP keepalive and Doze-tolerant heartbeat timeouts (`20s` Mac / `25s` Android), stopped cancelling transient `.waiting` sockets or penalizing dropped handshakes as brute-force lockouts, and upgraded Android mDNS discovery (Android 14+ `registerServiceInfoCallback`, `MulticastLock`, IPv4-preferred with local IPv6 fallback).
+- **Android Security & Scanner Hygiene** — Disabled cleartext HTTP (`usesCleartextTraffic="false"`) and enabled `-dontobfuscate` alongside R8 shrinking to keep release APKs transparent and minimize antivirus false positives.
 
 ---
 
@@ -166,7 +165,7 @@ You can install Bridge from [**GitHub Releases**](../../releases), via terminal 
 **Option A — Drag-and-Drop `.dmg` Installer (Recommended):**
 1. Download **`Bridge-v*-macOS.dmg`** from the latest [**GitHub Release**](../../releases).
 2. Double-click the downloaded **`.dmg`** file and drag **`Bridge.app`** into the **Applications** folder in the installer window, then eject the **Bridge** installer drive.
-3. Launch **`Bridge.app`**. *(If macOS Gatekeeper prompts on first launch, right-click `Bridge.app` → **Open**, or run `xattr -cr /Applications/Bridge.app && open /Applications/Bridge.app` in Terminal).*
+3. Launch **`Bridge.app`**. *(If macOS Gatekeeper prompts on first launch, right-click `Bridge.app` → **Open**, or run `xattr -cr /Applications/Bridge.app && open /Applications/Bridge.app` in Terminal. On macOS 15+, click **Allow** when prompted for Local Network access so your phone can discover your Mac over Wi-Fi).*
 4. The Bridge icon will appear in your top menu bar.
 
 **Option B — Install via Terminal (CLI):**
@@ -324,7 +323,7 @@ Bridge is built to be **100% local, zero-cloud, and auditable** (see [SECURITY.m
 * **Per-IP Exponential Lockout:** 5 failed handshake attempts from an IP within 60 seconds trigger an immediate 60-second lockout, doubling exponentially on consecutive violations up to 960 seconds.
 * **Global Rate-Limiting:** 10 failed handshake attempts across all IPs within 60 seconds trigger a 30-second global handshake lockout.
 * **Anti-Replay Nonce Caching:** Caches the most recent 256 handshake nonces to reject replayed `hello` packets.
-* **Unauthenticated Handshake Timeout:** Connections that do not authenticate within 8 seconds are automatically dropped.
+* **Unauthenticated Handshake Timeout:** Connections that do not authenticate within 15 seconds are automatically dropped.
 * **Bounded Buffers:** Unauthenticated connections are restricted to 8 KB max payload size (and max 4 concurrent unauthenticated sockets) to mitigate memory exhaustion and socket DoS.
 
 ### 3. Local Network Boundary Enforcement

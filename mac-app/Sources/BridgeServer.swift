@@ -2,6 +2,22 @@ import Foundation
 import AppKit
 import Network
 import CryptoKit
+import SystemConfiguration
+
+/// Instant local Mac computer name lookup without triggering synchronous DNS/mDNS queries
+/// (unlike `Host.current().localizedName`, which can stall for seconds on new Wi-Fi networks).
+func getMacDeviceName() -> String {
+    if let dynamicName = SCDynamicStoreCopyComputerName(nil, nil) as String? {
+        let trimmed = dynamicName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            return trimmed
+        }
+    }
+    let host = ProcessInfo.processInfo.hostName
+        .replacingOccurrences(of: ".local", with: "")
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    return host.isEmpty ? "Mac" : host
+}
 
 // MARK: - Protocol Models
 
@@ -1081,10 +1097,28 @@ class BridgeServer {
     private static let maxAuthBufferBytes = 25 * 1024 * 1024
     private static let maxConcurrentConnections = 8
     private static let maxUnauthConnections = 4
-    private static let unauthHandshakeTimeoutSeconds: TimeInterval = 8.0
+    private static let unauthHandshakeTimeoutSeconds: TimeInterval = 15.0
+    private static let heartbeatIntervalSeconds: TimeInterval = 5.0
+    private static let connectionStaleTimeoutSeconds: TimeInterval = 20.0
     private static let supportedImageExtensions: Set<String> = [
         "png", "jpg", "jpeg", "webp", "heic", "tiff", "tif", "bmp", "gif"
     ]
+
+    // Lock-protected cached flag so observers can check client presence without blocking on networkQueue.sync
+    private let clientStateLock = NSLock()
+    private var _hasAuthenticatedClients = false
+    var hasAuthenticatedClients: Bool {
+        clientStateLock.lock()
+        defer { clientStateLock.unlock() }
+        return _hasAuthenticatedClients
+    }
+
+    private func syncHasAuthenticatedClientsLocked() {
+        let hasClients = !authenticatedConnections.isEmpty
+        clientStateLock.lock()
+        _hasAuthenticatedClients = hasClients
+        clientStateLock.unlock()
+    }
 
     // Brute-force & replay protection state (accessed on networkQueue)
     private let handshakeGate = BridgeHandshakeGate()
@@ -1100,7 +1134,7 @@ class BridgeServer {
     
     // Timers
     private var pollTimer: Timer?
-    private var heartbeatTimer: Timer?
+    private var heartbeatTimer: DispatchSourceTimer?
     
     // Callbacks for UI
     var onStatusChanged: ((_ isConnected: Bool, _ deviceName: String?) -> Void)?
@@ -1165,27 +1199,35 @@ class BridgeServer {
         MacSystemControlManager.shared.start()
 
         MacMediaMonitor.shared.hasConnectedClientsProvider = { [weak self] in
-            guard let self else { return false }
-            return self.networkQueue.sync { !self.authenticatedConnections.isEmpty }
+            self?.hasAuthenticatedClients ?? false
         }
         MacMediaMonitor.shared.onStatusChanged = { [weak self] json in
             self?.broadcastRawJson(json)
         }
         MacMediaMonitor.shared.start()
+
+        AXNotificationObserver.shared.hasConnectedClientsProvider = { [weak self] in
+            self?.hasAuthenticatedClients ?? false
+        }
     }
     
     func stop() {
         pollTimer?.invalidate()
-        heartbeatTimer?.invalidate()
+        pollTimer = nil
+        heartbeatTimer?.cancel()
+        heartbeatTimer = nil
         pathMonitor.cancel()
         MacSystemControlManager.shared.stop()
         MacSystemControlManager.shared.onStatusChanged = nil
         MacMediaMonitor.shared.stop()
         MacMediaMonitor.shared.onStatusChanged = nil
         MacMediaMonitor.shared.hasConnectedClientsProvider = { false }
-        closeAllConnections()
-        listener?.cancel()
-        listener = nil
+        AXNotificationObserver.shared.hasConnectedClientsProvider = { true }
+        networkQueue.async { [weak self] in
+            self?.closeAllConnections()
+            self?.listener?.cancel()
+            self?.listener = nil
+        }
     }
     
     // MARK: - Power & Wake Resilience
@@ -1211,7 +1253,7 @@ class BridgeServer {
     private func handleWillSleep() {
         let sleepPayload = ClipboardPayload(
             type: "sleep",
-            name: Host.current().localizedName ?? "Mac"
+            name: getMacDeviceName()
         )
         broadcastPayload(sleepPayload)
         
@@ -1270,15 +1312,15 @@ class BridgeServer {
         do {
             let tcpOptions = NWProtocolTCP.Options()
             tcpOptions.enableKeepalive = true
-            tcpOptions.keepaliveIdle = 3
-            tcpOptions.keepaliveInterval = 2
-            tcpOptions.keepaliveCount = 2
-            tcpOptions.connectionDropTime = 6
+            tcpOptions.keepaliveIdle = 15
+            tcpOptions.keepaliveInterval = 5
+            tcpOptions.keepaliveCount = 3
+            tcpOptions.connectionDropTime = 30
             let parameters = NWParameters(tls: nil, tcp: tcpOptions)
             parameters.allowLocalEndpointReuse = true
             listener = try NWListener(using: parameters, on: port)
             
-            let hostName = Host.current().localizedName ?? "Mac"
+            let hostName = getMacDeviceName()
             listener?.service = NWListener.Service(name: "Bridge (\(hostName))", type: "_clipboardsync._tcp")
             
             listener?.stateUpdateHandler = { [weak self] state in
@@ -1355,7 +1397,11 @@ class BridgeServer {
                 case .ready:
                     self.connectionLastSeen[connectionId] = Date().timeIntervalSince1970
                     self.readNextMessage(from: conn, id: connectionId, buffer: Data())
-                case .waiting(_), .failed(_), .cancelled:
+                case .waiting(let err):
+                    // Transient path/interface state: let Network.framework recover or let the
+                    // heartbeat reaper close it if it remains unreachable.
+                    NSLog("[BridgeServer] Connection waiting (%@)", String(describing: err))
+                case .failed(_), .cancelled:
                     conn.cancel()
                     self.removeConnection(id: connectionId)
                 default:
@@ -1369,9 +1415,10 @@ class BridgeServer {
     private func removeConnection(id: UUID) {
         connections.removeValue(forKey: id)
         let wasAuthenticated = authenticatedConnections.remove(id) != nil
-        if let abandoned = pendingHandshakes.removeValue(forKey: id), !wasAuthenticated {
-            handshakeGate.recordFailedAttempt(for: abandoned.remoteIp, now: Date().timeIntervalSince1970)
-        }
+        syncHasAuthenticatedClientsLocked()
+        // Do not penalize transient TCP drops mid-handshake as brute-force password guesses;
+        // unauthenticated flood attempts are already bounded by maxUnauthConnections & timeouts.
+        pendingHandshakes.removeValue(forKey: id)
         sessionCiphers.removeValue(forKey: id)
         clientDeviceNames.removeValue(forKey: id)
         deviceTelemetry.removeValue(forKey: id)
@@ -1419,9 +1466,9 @@ class BridgeServer {
         }
     }
 
-    private func denyAndDisconnect(_ conn: NWConnection, id: UUID) {
+    private func denyAndDisconnect(_ conn: NWConnection, id: UUID, reason: String? = nil) {
         pendingHandshakes.removeValue(forKey: id)
-        let denied = ClipboardPayload(type: "denied")
+        let denied = ClipboardPayload(type: "denied", text: reason)
         if let data = try? JSONEncoder().encode(denied) {
             var line = data
             line.append(UInt8(ascii: "\n"))
@@ -1492,15 +1539,17 @@ class BridgeServer {
                     )
                     self.sendPlaintext(payload: challenge, to: conn)
                 } else {
+                    var denyReason: String? = nil
                     switch result.failureReason {
                     case .rateLimited:
+                        denyReason = "rate_limited"
                         NSLog("[BridgeSecurity] Denied 'hello' due to rate limit from %@", remoteIp)
                     case .replayedNonce:
                         NSLog("[BridgeSecurity] Rejected replayed hello nonce from %@", remoteIp)
                     case .invalidPayload, .invalidProof, .none:
                         NSLog("[BridgeSecurity] Invalid SPEKE hello attempt from %@", remoteIp)
                     }
-                    self.denyAndDisconnect(conn, id: id)
+                    self.denyAndDisconnect(conn, id: id, reason: denyReason)
                 }
                 return
             }
@@ -1529,9 +1578,10 @@ class BridgeServer {
                     )
                     self.sessionCiphers[id] = cipher
                     self.authenticatedConnections.insert(id)
+                    self.syncHasAuthenticatedClientsLocked()
                     self.clientDeviceNames[id] = pending.deviceName
 
-                    let macName = Host.current().localizedName ?? "Mac"
+                    let macName = getMacDeviceName()
                     let welcome = ClipboardPayload(
                         type: "welcome",
                         hash: pending.material.serverProof,
@@ -1554,8 +1604,9 @@ class BridgeServer {
                     }
                     self.notifyUiStatus()
                 } else {
+                    let denyReason = (authResult.failureReason == .rateLimited) ? "rate_limited" : nil
                     NSLog("[BridgeSecurity] Invalid SPEKE client auth proof from %@", pending.remoteIp)
-                    self.denyAndDisconnect(conn, id: id)
+                    self.denyAndDisconnect(conn, id: id, reason: denyReason)
                 }
                 return
             }
@@ -1877,11 +1928,10 @@ class BridgeServer {
     }
     
     private func broadcastPayload(_ payload: ClipboardPayload) {
-        guard !authenticatedConnections.isEmpty else { return }
         guard let data = try? JSONEncoder().encode(payload) else { return }
         
         networkQueue.async { [weak self] in
-            guard let self = self else { return }
+            guard let self = self, !self.authenticatedConnections.isEmpty else { return }
             for id in self.authenticatedConnections {
                 if let conn = self.connections[id] {
                     self.sendEncryptedData(data, to: conn, id: id)
@@ -2072,51 +2122,56 @@ class BridgeServer {
     }
     
     private func startHeartbeat() {
-        heartbeatTimer?.invalidate()
-        heartbeatTimer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: true) { [weak self] _ in
-            self?.checkConnectionsAndSendPing()
+        heartbeatTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: networkQueue)
+        timer.schedule(
+            deadline: .now() + Self.heartbeatIntervalSeconds,
+            repeating: Self.heartbeatIntervalSeconds,
+            leeway: .milliseconds(500)
+        )
+        timer.setEventHandler { [weak self] in
+            self?.checkConnectionsAndSendPingLocked()
         }
+        timer.resume()
+        heartbeatTimer = timer
     }
     
-    private func checkConnectionsAndSendPing() {
+    private func checkConnectionsAndSendPingLocked() {
         let ping = ClipboardPayload(type: "ping")
         guard let data = try? JSONEncoder().encode(ping) else { return }
-        
-        networkQueue.async { [weak self] in
-            guard let self = self else { return }
-            let now = Date().timeIntervalSince1970
-            var staleIds = [UUID]()
-            
-            // 1. Kick unauthenticated connections that exceed handshake timeout
-            for id in self.connections.keys where !self.authenticatedConnections.contains(id) {
-                let createdAt = self.connectionCreatedAt[id] ?? 0
-                if now - createdAt > Self.unauthHandshakeTimeoutSeconds {
-                    NSLog("[BridgeSecurity] Closing timed-out unauthenticated connection")
-                    staleIds.append(id)
-                }
-            }
 
-            // 2. Heartbeat authenticated connections
-            for id in self.authenticatedConnections {
-                let lastSeen = self.connectionLastSeen[id] ?? 0
-                if now - lastSeen > 6.5 {
-                    staleIds.append(id)
-                } else if let conn = self.connections[id] {
-                    self.sendEncryptedData(data, to: conn, id: id) { [weak self, weak conn] error in
-                        if error != nil {
-                            conn?.cancel()
-                            self?.removeConnection(id: id)
-                        }
+        let now = Date().timeIntervalSince1970
+        var staleIds = [UUID]()
+        
+        // 1. Kick unauthenticated connections that exceed handshake timeout
+        for id in self.connections.keys where !self.authenticatedConnections.contains(id) {
+            let createdAt = self.connectionCreatedAt[id] ?? 0
+            if now - createdAt > Self.unauthHandshakeTimeoutSeconds {
+                NSLog("[BridgeSecurity] Closing timed-out unauthenticated connection")
+                staleIds.append(id)
+            }
+        }
+
+        // 2. Heartbeat authenticated connections
+        for id in self.authenticatedConnections {
+            let lastSeen = self.connectionLastSeen[id] ?? 0
+            if now - lastSeen > Self.connectionStaleTimeoutSeconds {
+                staleIds.append(id)
+            } else if let conn = self.connections[id] {
+                self.sendEncryptedData(data, to: conn, id: id) { [weak self, weak conn] error in
+                    if error != nil {
+                        conn?.cancel()
+                        self?.removeConnection(id: id)
                     }
-                } else {
-                    staleIds.append(id)
                 }
+            } else {
+                staleIds.append(id)
             }
-            
-            for id in staleIds {
-                self.connections[id]?.cancel()
-                self.removeConnection(id: id)
-            }
+        }
+        
+        for id in staleIds {
+            self.connections[id]?.cancel()
+            self.removeConnection(id: id)
         }
     }
     
@@ -2127,6 +2182,7 @@ class BridgeServer {
         for (_, conn) in connections { conn.cancel() }
         connections.removeAll()
         authenticatedConnections.removeAll()
+        syncHasAuthenticatedClientsLocked()
         pendingHandshakes.removeAll()
         sessionCiphers.removeAll()
         clientDeviceNames.removeAll()

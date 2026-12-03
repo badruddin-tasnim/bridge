@@ -1050,16 +1050,21 @@ private final class MockMacMediaControlClient: MacMediaControlClientProviding {
     var commands: [String] = []
     var seekTargetsSeconds: [Double] = []
     var streamStarted = false
+    var startCount = 0
     var onUpdateCallback: ((MediaControlPayload?) -> Void)?
+    var onFailureCallback: (() -> Void)?
 
     func startStreaming(onUpdate: @escaping (MediaControlPayload?) -> Void, onFailure: @escaping () -> Void) {
         streamStarted = true
+        startCount += 1
         onUpdateCallback = onUpdate
+        onFailureCallback = onFailure
     }
 
     func stopStreaming() {
         streamStarted = false
         onUpdateCallback = nil
+        onFailureCallback = nil
     }
 
     func fetchCurrent() -> MediaControlPayload? {
@@ -1219,6 +1224,8 @@ private final class MockMacMediaBackend: MacMediaMonitoringBackend {
     var running: Set<String> = []
     var audioPlaying: Bool = false
     var results: [String: MacMediaMonitor.PlayerQueryResult] = [:]
+    var browserTabResults: [String: MacMediaMonitor.BrowserQueryResult] = [:]
+    var browserTabQueryCount: Int = 0
     var sentActions: [(action: String, bundleId: String)] = []
     var sentKeys: [Int32] = []
     var performActionResult: Bool = true
@@ -1226,6 +1233,10 @@ private final class MockMacMediaBackend: MacMediaMonitoringBackend {
     func runningPlayerBundleIds() -> Set<String> { running }
     func isAnyMacAudioPlaying() -> Bool { audioPlaying }
     func queryPlayer(bundleId: String) -> MacMediaMonitor.PlayerQueryResult? { results[bundleId] }
+    func queryBrowserTabs(bundleId: String) -> MacMediaMonitor.BrowserQueryResult {
+        browserTabQueryCount += 1
+        return browserTabResults[bundleId] ?? .none
+    }
     func performPlayerAction(_ action: String, bundleId: String, positionMs: Int64?, deltaMs: Int64?) -> Bool {
         sentActions.append((action, bundleId))
         return performActionResult
@@ -1514,6 +1525,84 @@ private func runPhoneMirroringTests() {
     expect(centerRight != nil && abs(centerRight!.x - 1.0) < 0.001 && abs(centerRight!.y - 0.5) < 0.001, "Right middle edge should map to (1.0, 0.5)")
 }
 
+private func runStabilityRegressionTests() {
+    // 1. Instant non-DNS Mac computer name helper
+    let macName = getMacDeviceName()
+    expect(!macName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "getMacDeviceName() must return a non-empty name")
+
+    // 2. Idle browser AppleScript guard: when no audio is playing and no prior browser track exists,
+    //    MacMediaMonitor must NOT query running browsers via AppleScript.
+    let mockBackend = MockMacMediaBackend()
+    mockBackend.running = ["com.google.Chrome", "com.apple.Safari"]
+    mockBackend.audioPlaying = false
+    let disabledCLI = MockMacMediaControlClient()
+    disabledCLI.isAvailable = false
+    let monitor = MacMediaMonitor(backend: mockBackend, mediaControlClient: disabledCLI)
+
+    _ = monitor.pollAndBroadcastForTesting(force: true)
+    expect(mockBackend.browserTabQueryCount == 0, "Idle Mac with silent audio must skip browser AppleScript polling (got \(mockBackend.browserTabQueryCount))")
+
+    // Once audio starts playing, browser tab detection must still work normally
+    mockBackend.audioPlaying = true
+    _ = monitor.pollAndBroadcastForTesting(force: true)
+    expect(mockBackend.browserTabQueryCount > 0, "Active Mac audio must still query running browsers for YouTube playback")
+
+    // 3. Universal MediaRemote stream failure circuit-breaker backoff (prevents infinite respawn loops)
+    let cli = MockMacMediaControlClient()
+    cli.isAvailable = true
+    let backoffBackend = MockMacMediaBackend()
+    let backoffMon = MacMediaMonitor(backend: backoffBackend, mediaControlClient: cli)
+    var fakeNow = Date(timeIntervalSince1970: 10_000)
+    backoffMon.clock = { fakeNow }
+
+    backoffMon.ensureUniversalStreamForTesting()
+    expect(cli.startCount == 1, "Initial ensure should start universal media stream once")
+
+    // Trigger stream failure -> should enter 30s cooldown and refuse immediate restarts
+    cli.onFailureCallback?()
+    let waitFail1 = DispatchSemaphore(value: 0)
+    DispatchQueue.global().asyncAfter(deadline: .now() + 0.08) { waitFail1.signal() }
+    _ = waitFail1.wait(timeout: .now() + 1.0)
+
+    expect(backoffMon.isUniversalStreamInCooldownForTesting(), "Universal stream must enter cooldown after failure")
+    backoffMon.ensureUniversalStreamForTesting()
+    expect(cli.startCount == 1, "Cooldown must prevent immediate universal stream respawn loop")
+
+    // Advance 31s -> cooldown expires, retry allowed
+    fakeNow = fakeNow.addingTimeInterval(31)
+    expect(!backoffMon.isUniversalStreamInCooldownForTesting(), "30s cooldown should expire after 31s")
+    backoffMon.ensureUniversalStreamForTesting()
+    expect(cli.startCount == 2, "Universal stream should retry once cooldown expires")
+
+    // Second failure -> exponential backoff increases to 120s
+    cli.onFailureCallback?()
+    let waitFail2 = DispatchSemaphore(value: 0)
+    DispatchQueue.global().asyncAfter(deadline: .now() + 0.08) { waitFail2.signal() }
+    _ = waitFail2.wait(timeout: .now() + 1.0)
+    fakeNow = fakeNow.addingTimeInterval(60)
+    expect(backoffMon.isUniversalStreamInCooldownForTesting(), "Second failure should still be in 120s cooldown after 60s")
+    fakeNow = fakeNow.addingTimeInterval(65)
+    expect(!backoffMon.isUniversalStreamInCooldownForTesting(), "120s cooldown should expire after 125s total")
+
+    // 4. Thread-safe activeNotificationsSnapshot mirrors activeNotifications mutations
+    let mgr = BridgeNotificationManager.shared
+    let originalNotifs = mgr.activeNotifications
+    defer { mgr.activeNotifications = originalNotifs }
+    let sampleNotif = BridgeNotification(
+        id: "snap_test_1",
+        source: "android",
+        pkg: "com.whatsapp",
+        app: "WhatsApp",
+        title: "Alex",
+        text: "Hello",
+        icon: nil,
+        timestamp: 123456
+    )
+    mgr.activeNotifications = [sampleNotif]
+    let snap = mgr.activeNotificationsSnapshot()
+    expect(snap.count == 1 && snap[0].id == "snap_test_1", "activeNotificationsSnapshot should reflect updates cleanly")
+}
+
 @main
 struct BridgeTestRunner {
     static func main() {
@@ -1530,6 +1619,7 @@ struct BridgeTestRunner {
         runMacSystemControlAndMediaMonitorTests()
         runUniversalMediaControlTests()
         runPhoneMirroringTests()
+        runStabilityRegressionTests()
         do {
             try runPayloadAndVersionTests()
             try runFileTransferSecurityTests()

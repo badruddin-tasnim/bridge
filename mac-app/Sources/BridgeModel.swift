@@ -135,7 +135,7 @@ class BridgeModel: ObservableObject {
             self.formattedCode = rawCode
         }
         
-        self.deviceName = Host.current().localizedName ?? "Mac"
+        self.deviceName = getMacDeviceName()
         self.port = Int(server.port.rawValue)
         self.localIp = getPrimaryIPv4Address() ?? "127.0.0.1"
         self.pairedDevice = UserDefaults.standard.string(forKey: BridgeModel.keyPairedDevice)
