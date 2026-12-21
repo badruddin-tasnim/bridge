@@ -272,6 +272,57 @@ struct ConnectedDeviceInfo: Identifiable, Equatable {
     var hasDndPermission: Bool = true
     var isRingingPhone: Bool = false
     var mediaInfo: MediaPlaybackInfo? = nil
+    var profile: PhoneProfile? = nil
+}
+
+/// What a phone looks like, sent by the phone as `device_profile`; used to draw its thumbnail.
+struct PhoneProfile: Equatable {
+    var model: String = ""
+    var manufacturer: String = ""
+    /// Portrait screen size in pixels.
+    var screenWidth: Int = 0
+    var screenHeight: Int = 0
+    /// Screen corner radius in pixels (0 when unknown).
+    var cornerRadius: Int = 0
+    /// Camera cutout in portrait pixels, if any.
+    var cutout: CGRect? = nil
+    /// Wallpaper colors, most prominent first.
+    var wallpaperColors: [NSColor] = []
+
+    static func parse(_ json: [String: Any]) -> PhoneProfile {
+        var p = PhoneProfile()
+        p.model = String((json["model"] as? String ?? "").prefix(64))
+        p.manufacturer = String((json["manufacturer"] as? String ?? "").prefix(64))
+        let w = json["screenWidth"] as? Int ?? 0
+        let h = json["screenHeight"] as? Int ?? 0
+        if (100...20000).contains(w), (100...20000).contains(h) {
+            p.screenWidth = min(w, h)
+            p.screenHeight = max(w, h)
+            p.cornerRadius = max(0, min(p.screenWidth / 2, json["cornerRadius"] as? Int ?? 0))
+            if let c = json["cutout"] as? [String: Any],
+               let cx = c["x"] as? Int, let cy = c["y"] as? Int,
+               let cw = c["width"] as? Int, let ch = c["height"] as? Int,
+               cw > 0, ch > 0, cw < p.screenWidth, ch < p.screenHeight / 4 {
+                p.cutout = CGRect(x: cx, y: cy, width: cw, height: ch)
+            }
+        }
+        if let hexes = json["wallpaperColors"] as? [String] {
+            p.wallpaperColors = hexes.prefix(3).compactMap(PhoneProfile.color(fromHex:))
+        }
+        return p
+    }
+
+    static func color(fromHex hex: String) -> NSColor? {
+        var t = hex.trimmingCharacters(in: .whitespaces)
+        if t.hasPrefix("#") { t.removeFirst() }
+        guard t.count == 6, let v = UInt32(t, radix: 16) else { return nil }
+        return NSColor(
+            srgbRed: CGFloat((v >> 16) & 0xFF) / 255,
+            green: CGFloat((v >> 8) & 0xFF) / 255,
+            blue: CGFloat(v & 0xFF) / 255,
+            alpha: 1
+        )
+    }
 }
 
 // MARK: - Helpers
@@ -1191,6 +1242,12 @@ final class BridgeHandshakeGate {
 // MARK: - Bridge Server Engine
 
 class BridgeServer {
+    static let maxConnectedPhones = 2
+    static let clipboardSyncEnabledKey = "bridge_clipboard_sync_enabled"
+    /// Read straight from UserDefaults so the network and pasteboard queues can check it safely.
+    static var isClipboardSyncEnabled: Bool {
+        UserDefaults.standard.object(forKey: clipboardSyncEnabledKey) as? Bool ?? true
+    }
     private struct PendingHandshake {
         let clientNonce: String
         let deviceName: String
@@ -1221,6 +1278,7 @@ class BridgeServer {
         var isDndEnabled: Bool = false
         var hasDndPermission: Bool = true
         var isRingingPhone: Bool = false
+        var profile: PhoneProfile? = nil
     }
 
     private var clientDeviceNames = [UUID: String]()
@@ -1767,6 +1825,13 @@ class BridgeServer {
                     now: now
                 )
 
+                if authResult.authenticated && pending.credentialId == nil
+                    && self.authenticatedConnections.count >= BridgeServer.maxConnectedPhones {
+                    // Bridge supports two phones at once: refuse a third pairing.
+                    self.denyAndDisconnect(conn, id: id, reason: "This Mac already has two phones connected. Unpair one in Bridge Settings first.")
+                    return
+                }
+
                 if authResult.authenticated {
                     let cipher = BridgeSessionCipher(
                         sendKey: pending.material.s2cKey,
@@ -1857,7 +1922,10 @@ class BridgeServer {
 
         if type.hasPrefix("notif_") || type == "settings_sync" {
             NSLog("[BridgeServer] Routing payload of type '%@' to BridgeNotificationManager", type)
-            BridgeNotificationManager.shared.handleIncomingPayload(data: data)
+            BridgeNotificationManager.shared.handleIncomingPayload(
+                data: data,
+                deviceName: formatDisplayDeviceName(self.clientDeviceNames[id] ?? "Android Device")
+            )
             return
         }
 
@@ -1867,6 +1935,17 @@ class BridgeServer {
             return
         }
         
+        if type == "device_profile" {
+            var state = self.deviceTelemetry[id] ?? DeviceTelemetryState()
+            let profile = PhoneProfile.parse(jsonObject)
+            if state.profile != profile {
+                state.profile = profile
+                self.deviceTelemetry[id] = state
+                self.notifyUiStatus()
+            }
+            return
+        }
+
         if type == "device_status" {
             var state = self.deviceTelemetry[id] ?? DeviceTelemetryState()
             var batteryChanged = false
@@ -1975,7 +2054,11 @@ class BridgeServer {
         }
         
         guard let payload = try? JSONDecoder().decode(ClipboardPayload.self, from: data) else { return }
-        
+
+        if (payload.type == "clip" || payload.type == "image") && !Self.isClipboardSyncEnabled {
+            return  // Clipboard sync is off: don't touch the Mac pasteboard.
+        }
+
         if payload.type == "clip", let text = payload.text, !text.isEmpty {
             let verifiedHash = computeSHA256(text)
             if verifiedHash == self.lastSentHash || verifiedHash == self.lastReceivedHash { return }
@@ -2038,7 +2121,8 @@ class BridgeServer {
                 isDndEnabled: state?.isDndEnabled ?? false,
                 hasDndPermission: state?.hasDndPermission ?? true,
                 isRingingPhone: state?.isRingingPhone ?? false,
-                mediaInfo: deviceMediaState[id]
+                mediaInfo: deviceMediaState[id],
+                profile: state?.profile
             )
         }
     }
@@ -2230,6 +2314,7 @@ class BridgeServer {
         let count = pasteboard.changeCount
         if count == lastChangeCount { return }
         lastChangeCount = count
+        guard Self.isClipboardSyncEnabled else { return }
         
         let types = pasteboard.types ?? []
 

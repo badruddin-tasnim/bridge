@@ -1742,6 +1742,34 @@ private func runStabilityRegressionTests() {
     expect(snap.count == 1 && snap[0].id == "snap_test_1", "activeNotificationsSnapshot should reflect updates cleanly")
 }
 
+// MARK: - Phone profile (thumbnail shape + wallpaper colors)
+
+func runPhoneProfileTests() {
+    let full = PhoneProfile.parse([
+        "type": "device_profile", "manufacturer": "samsung", "model": "SM-A525F",
+        "screenWidth": 2400, "screenHeight": 1080, "cornerRadius": 96,
+        "cutout": ["x": 503, "y": 30, "width": 74, "height": 74],
+        "wallpaperColors": ["#4F7DFF", "8a5cff", "#zzzzzz", "#FF7EB3", "#000000"]
+    ])
+    expect(full.screenWidth == 1080 && full.screenHeight == 2400, "Profile is stored upright (portrait)")
+    expect(full.cornerRadius == 96, "Corner radius kept")
+    expect(full.cutout == CGRect(x: 503, y: 30, width: 74, height: 74), "Camera cutout kept")
+    expect(full.wallpaperColors.count == 2, "Bad hex dropped and only the first 3 entries considered")
+    expect(full.model == "SM-A525F", "Model kept")
+
+    let hostile = PhoneProfile.parse([
+        "model": String(repeating: "x", count: 500),
+        "screenWidth": 5, "screenHeight": 999_999, "cornerRadius": 4000,
+        "cutout": ["x": 0, "y": 0, "width": 99_999, "height": 10]
+    ])
+    expect(hostile.model.count == 64, "Model name is capped")
+    expect(hostile.screenWidth == 0 && hostile.cutout == nil && hostile.cornerRadius == 0, "Nonsense screen sizes are ignored")
+
+    let huge = PhoneProfile.parse(["screenWidth": 1080, "screenHeight": 2400, "cornerRadius": 9000])
+    expect(huge.cornerRadius == 540, "Corner radius is clamped to half the width")
+    expect(BridgeServer.maxConnectedPhones == 2, "Bridge supports two phones")
+}
+
 @main
 struct BridgeTestRunner {
     static func main() {
@@ -1761,6 +1789,7 @@ struct BridgeTestRunner {
         runStabilityRegressionTests()
         runReliabilityAndSecurityFixTests()
         runDeviceKeyPairingTests()
+        runPhoneProfileTests()
         do {
             try runPayloadAndVersionTests()
             try runFileTransferSecurityTests()

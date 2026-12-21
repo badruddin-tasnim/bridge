@@ -6,17 +6,17 @@ import UniformTypeIdentifiers
 
 struct BridgeColors {
     static let ink = Color(red: 0x0E / 255.0, green: 0x0F / 255.0, blue: 0x12 / 255.0)
-    static let bg = Color(red: 0x12 / 255.0, green: 0x14 / 255.0, blue: 0x18 / 255.0)
-    static let panel = Color(red: 0x1C / 255.0, green: 0x1F / 255.0, blue: 0x25 / 255.0)
-    static let line = Color(red: 0x2B / 255.0, green: 0x2F / 255.0, blue: 0x36 / 255.0)
-    static let line2 = Color(red: 0x3A / 255.0, green: 0x3F / 255.0, blue: 0x47 / 255.0)
-    static let activeTab = Color(red: 0x25 / 255.0, green: 0x2C / 255.0, blue: 0x1A / 255.0)
-    static let text = Color(red: 0xF4 / 255.0, green: 0xF5 / 255.0, blue: 0xF2 / 255.0)
-    static let soft = Color(red: 0xC9 / 255.0, green: 0xCE / 255.0, blue: 0xD4 / 255.0)
-    static let muted = Color(red: 0x9B / 255.0, green: 0xA3 / 255.0, blue: 0xAD / 255.0)
+    static let bg = Color.black.opacity(0.18)
+    static let panel = Color.white.opacity(0.065)
+    static let line = Color.white.opacity(0.10)
+    static let line2 = Color.white.opacity(0.16)
+    static let activeTab = Color.white.opacity(0.17)
+    static let text = Color.white
+    static let soft = Color(red: 235 / 255.0, green: 235 / 255.0, blue: 245 / 255.0).opacity(0.85)
+    static let muted = Color(red: 235 / 255.0, green: 235 / 255.0, blue: 245 / 255.0).opacity(0.6)
     static let lime = Color(red: 0xC8 / 255.0, green: 0xF1 / 255.0, blue: 0x35 / 255.0)
     static let amber = Color(red: 0xF5 / 255.0, green: 0xA6 / 255.0, blue: 0x23 / 255.0)
-    static let coral = Color(red: 0xFF / 255.0, green: 0x9A / 255.0, blue: 0x8A / 255.0)
+    static let coral = Color(red: 1, green: 0.27, blue: 0.23)
 }
 
 struct BridgeLogoMark: View {
@@ -134,7 +134,7 @@ struct BatteryRingView: View {
 
                 if !hasValidLevel {
                     Text("--")
-                        .font(.custom("DMMono-Medium", size: 11.5))
+                        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
                         .foregroundColor(BridgeColors.muted)
                 } else {
                     Text("\(clampedLevel)")
@@ -194,7 +194,7 @@ struct QuickControlTileButton: View {
                 }
 
                 Text(label)
-                    .font(.custom("PlusJakartaSans-Medium", size: 10.5))
+                    .font(.system(size: 10.5, weight: .medium))
                     .foregroundColor(labelColor)
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
@@ -246,188 +246,57 @@ struct NowPlayingCardView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            // Header
-            HStack {
-                Text("NOW PLAYING")
-                    .font(.custom("DMMono-Regular", size: 9.5))
-                    .foregroundColor(BridgeColors.soft.opacity(0.85))
-                    .kerning(1.1)
-
-                Spacer()
-
-                if !media.appName.isEmpty {
-                    Text(media.appName)
-                        .font(.custom("PlusJakartaSans-Medium", size: 10.5))
-                        .foregroundColor(BridgeColors.lime)
-                        .lineLimit(1)
-                }
-            }
-
-            // Track Metadata
-            VStack(alignment: .leading, spacing: 3) {
-                Text(media.title)
-                    .font(.custom("PlusJakartaSans-SemiBold", size: 13.5))
-                    .foregroundColor(BridgeColors.text)
-                    .lineLimit(1)
-
-                Text(subtitleText)
-                    .font(.custom("PlusJakartaSans-Regular", size: 11.5))
-                    .foregroundColor(BridgeColors.soft)
+        VStack(alignment: .leading, spacing: 0) {
+            // Source pill: "Spotify · on Galaxy A52"
+            HStack(spacing: 5) {
+                Image(systemName: "music.note")
+                    .font(.system(size: 9, weight: .semibold))
+                Text(sourcePillText)
+                    .font(.system(size: 11, weight: .medium))
                     .lineLimit(1)
             }
+            .padding(.leading, 8)
+            .padding(.trailing, 10)
+            .frame(height: 22)
+            .background(Capsule().fill(Color.black.opacity(0.26)))
+            .bridgeGlass(Capsule())
 
-            // Center-Aligned Transport Controls: Prev · -10s · Play/Pause · +10s · Next (filtered by session capabilities)
-            HStack(spacing: 16) {
-                if media.canSkipPrevious {
-                    Button(action: {
-                        model.sendMediaPrevious(for: device)
-                    }) {
-                        Image(systemName: "backward.end.fill")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundColor(BridgeColors.text.opacity(0.9))
-                            .frame(width: 26, height: 26)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Previous track")
-                }
+            Spacer(minLength: 28)
 
-                if media.canSeek && media.durationMs > 0 {
-                    Button(action: {
-                        model.sendMediaSkip(for: device, deltaMs: -10_000)
-                    }) {
-                        Image(systemName: "gobackward.10")
-                            .font(.system(size: 14.5, weight: .semibold))
-                            .foregroundColor(BridgeColors.text.opacity(0.9))
-                            .frame(width: 26, height: 26)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Back 10 seconds")
-                }
+            Text(media.title)
+                .font(.system(size: 15, weight: .semibold))
+                .kerning(-0.23)
+                .lineLimit(1)
+                .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
+            Text(subtitleText)
+                .font(.system(size: 12))
+                .foregroundColor(Color.white.opacity(0.82))
+                .lineLimit(1)
 
-                Button(action: {
-                    model.sendMediaPlayPause(for: device)
-                }) {
-                    ZStack {
-                        Circle()
-                            .fill(BridgeColors.lime)
-                            .frame(width: 34, height: 34)
-                        Image(systemName: media.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 13.5, weight: .bold))
-                            .foregroundColor(BridgeColors.ink)
-                            .offset(x: media.isPlaying ? 0 : 1.0)
-                    }
-                }
-                .buttonStyle(.plain)
-                .help(media.isPlaying ? "Pause" : "Play")
-
-                if media.canSeek && media.durationMs > 0 {
-                    Button(action: {
-                        model.sendMediaSkip(for: device, deltaMs: 10_000)
-                    }) {
-                        Image(systemName: "goforward.10")
-                            .font(.system(size: 14.5, weight: .semibold))
-                            .foregroundColor(BridgeColors.text.opacity(0.9))
-                            .frame(width: 26, height: 26)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Forward 10 seconds")
-                }
-
-                if media.canSkipNext {
-                    Button(action: {
-                        model.sendMediaNext(for: device)
-                    }) {
-                        Image(systemName: "forward.end.fill")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundColor(BridgeColors.text.opacity(0.9))
-                            .frame(width: 26, height: 26)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Next track")
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 2)
-
-            // Progress Bar + Elapsed / Remaining Time (only when duration & seek are supported)
             if media.canSeek && media.durationMs > 0 {
-                if media.isPlaying {
-                    TimelineView(.periodic(from: .now, by: 1.0)) { _ in
+                Group {
+                    if media.isPlaying {
+                        TimelineView(.periodic(from: .now, by: 1.0)) { _ in
+                            progressBarSection(positionMs: media.estimatedPositionMs())
+                        }
+                    } else {
                         progressBarSection(positionMs: media.estimatedPositionMs())
                     }
-                } else {
-                    progressBarSection(positionMs: media.estimatedPositionMs())
                 }
+                .padding(.top, 7)
+            } else {
+                transportControls.padding(.top, 10)
             }
 
-            // Android Media Volume Slider (only when volume is controllable)
             if media.canControlVolume {
-                HStack(spacing: 8) {
-                    Button(action: {
-                        let target = media.volumeIndex > 0 ? 0 : max(1, media.maxVolume / 2)
-                        model.setMediaVolume(for: device, volumeIndex: target, forceSend: true)
-                    }) {
-                        Image(systemName: volumeIconName)
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundColor(media.volumeIndex > 0 ? BridgeColors.soft : BridgeColors.coral)
-                            .frame(width: 16, height: 16)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help(media.volumeIndex > 0 ? "Mute Android media" : "Unmute Android media")
-
-                    GeometryReader { geo in
-                        let maxVol = max(1, media.maxVolume)
-                        let fraction = max(0.0, min(1.0, Double(media.volumeIndex) / Double(maxVol)))
-                        let width = max(1, geo.size.width)
-
-                        ZStack(alignment: .leading) {
-                            Capsule()
-                                .fill(Color.white.opacity(0.22))
-                                .frame(height: 4)
-
-                            Capsule()
-                                .fill(BridgeColors.lime)
-                                .frame(width: max(4, width * CGFloat(fraction)), height: 4)
-
-                            Circle()
-                                .fill(BridgeColors.text)
-                                .frame(width: 10, height: 10)
-                                .offset(x: max(0, min(width - 10, width * CGFloat(fraction) - 5)))
-                        }
-                        .frame(height: 16)
-                        .contentShape(Rectangle())
-                        .gesture(
-                            DragGesture(minimumDistance: 0)
-                                .onChanged { value in
-                                    let pct = max(0.0, min(1.0, Double(value.location.x / width)))
-                                    let nextIndex = Int((pct * Double(maxVol)).rounded())
-                                    model.setMediaVolume(for: device, volumeIndex: nextIndex, forceSend: false)
-                                }
-                                .onEnded { value in
-                                    let pct = max(0.0, min(1.0, Double(value.location.x / width)))
-                                    let nextIndex = Int((pct * Double(maxVol)).rounded())
-                                    model.setMediaVolume(for: device, volumeIndex: nextIndex, forceSend: true)
-                                }
-                        )
-                    }
-                    .frame(height: 16)
-                    .help("Android media volume")
-
-                    let pct = Int(((Double(media.volumeIndex) / Double(max(1, media.maxVolume))) * 100.0).rounded())
-                    Text("Phone · \(pct)%")
-                        .font(.custom("DMMono-Regular", size: 9.5))
-                        .foregroundColor(BridgeColors.soft)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
+                volumeRow.padding(.top, 8)
             }
         }
-        .padding(13)
+        .foregroundColor(.white)
+        .padding(.horizontal, 14)
+        .padding(.top, 11)
+        .padding(.bottom, 10)
+        .frame(maxWidth: .infinity, minHeight: 196, alignment: .topLeading)
         .background(
             ZStack {
                 if let art = media.artworkImage {
@@ -438,26 +307,108 @@ struct NowPlayingCardView: View {
                             .frame(width: geo.size.width, height: geo.size.height)
                             .clipped()
                     }
-
-                    LinearGradient(
-                        gradient: Gradient(colors: [
-                            BridgeColors.ink.opacity(0.62),
-                            BridgeColors.ink.opacity(0.76),
-                            BridgeColors.ink.opacity(0.90)
-                        ]),
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
                 } else {
-                    BridgeColors.bg.opacity(0.85)
+                    LinearGradient(
+                        colors: [Color(red: 0.36, green: 0.27, blue: 0.60), Color(red: 0.13, green: 0.16, blue: 0.33)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing
+                    )
+                    Image(systemName: "music.note")
+                        .font(.system(size: 64, weight: .light))
+                        .foregroundColor(Color.white.opacity(0.12))
                 }
+                LinearGradient(
+                    stops: [
+                        .init(color: .black.opacity(0), location: 0),
+                        .init(color: .black.opacity(0.1), location: 0.3),
+                        .init(color: .black.opacity(0.74), location: 1)
+                    ],
+                    startPoint: .top, endPoint: .bottom
+                )
             }
-            .clipShape(RoundedRectangle(cornerRadius: 16))
         )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16)
-                .stroke(BridgeColors.line2.opacity(0.75), lineWidth: 1)
-        )
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.25), radius: 9, y: 6)
+    }
+
+    var sourceName: String? = nil
+
+    private var sourcePillText: String {
+        let app = media.appName.isEmpty ? "Now Playing" : media.appName
+        if let source = sourceName, !source.isEmpty { return "\(app) · on \(source)" }
+        return app
+    }
+
+    private var transportControls: some View {
+        HStack(spacing: 14) {
+            Button { model.sendMediaPrevious(for: device) } label: {
+                Image(systemName: "backward.fill").frame(width: 18, height: 18)
+            }
+            .glassButton()
+            .circleButtonShape()
+            .disabled(!media.canSkipPrevious)
+            .help("Previous track")
+
+            Button { model.sendMediaPlayPause(for: device) } label: {
+                Image(systemName: media.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 16))
+                    .frame(width: 24, height: 24)
+            }
+            .glassButton()
+            .circleButtonShape()
+            .controlSize(.large)
+            .help(media.isPlaying ? "Pause" : "Play")
+
+            Button { model.sendMediaNext(for: device) } label: {
+                Image(systemName: "forward.fill").frame(width: 18, height: 18)
+            }
+            .glassButton()
+            .circleButtonShape()
+            .disabled(!media.canSkipNext)
+            .help("Next track")
+        }
+    }
+
+    private var volumeRow: some View {
+        HStack(spacing: 8) {
+            Button {
+                let target = media.volumeIndex > 0 ? 0 : max(1, media.maxVolume / 2)
+                model.setMediaVolume(for: device, volumeIndex: target, forceSend: true)
+            } label: {
+                Image(systemName: volumeIconName)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundColor(Color.white.opacity(0.8))
+                    .frame(width: 16, height: 16)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(media.volumeIndex > 0 ? "Mute phone media" : "Unmute phone media")
+
+            GeometryReader { geo in
+                let maxVol = max(1, media.maxVolume)
+                let fraction = max(0.0, min(1.0, Double(media.volumeIndex) / Double(maxVol)))
+                let width = max(1, geo.size.width)
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.28)).frame(height: 4)
+                    Capsule().fill(Color.white).frame(width: max(4, width * CGFloat(fraction)), height: 4)
+                }
+                .frame(height: 14)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            let pct = max(0.0, min(1.0, Double(value.location.x / width)))
+                            model.setMediaVolume(for: device, volumeIndex: Int((pct * Double(maxVol)).rounded()), forceSend: false)
+                        }
+                        .onEnded { value in
+                            let pct = max(0.0, min(1.0, Double(value.location.x / width)))
+                            model.setMediaVolume(for: device, volumeIndex: Int((pct * Double(maxVol)).rounded()), forceSend: true)
+                        }
+                )
+            }
+            .frame(height: 14)
+            .help("Phone media volume")
+        }
     }
 
     @ViewBuilder
@@ -474,7 +425,7 @@ struct NowPlayingCardView: View {
         VStack(spacing: 4) {
             GeometryReader { geo in
                 let width = max(1, geo.size.width)
-                let trackHeight: CGFloat = isHoveredOrDragging ? 4.5 : 3.5
+                let trackHeight: CGFloat = isHoveredOrDragging ? 5 : 4
 
                 ZStack(alignment: .leading) {
                     Capsule()
@@ -482,7 +433,7 @@ struct NowPlayingCardView: View {
                         .frame(height: trackHeight)
 
                     Capsule()
-                        .fill(BridgeColors.lime)
+                        .fill(Color.white)
                         .frame(width: max(trackHeight, width * CGFloat(activeFraction)), height: trackHeight)
 
                     let thumbSize: CGFloat = isHoveredOrDragging ? 11 : 6
@@ -517,12 +468,16 @@ struct NowPlayingCardView: View {
 
             HStack {
                 Text(Self.formatTime(ms: displayPosMs))
-                    .font(.custom("DMMono-Regular", size: 9.5))
-                    .foregroundColor(BridgeColors.soft)
-                Spacer()
+                    .font(.system(size: 10).monospacedDigit())
+                    .foregroundColor(Color.white.opacity(0.75))
+                    .frame(width: 40, alignment: .leading)
+                Spacer(minLength: 0)
+                transportControls
+                Spacer(minLength: 0)
                 Text("-\(Self.formatTime(ms: remainingMs))")
-                    .font(.custom("DMMono-Regular", size: 9.5))
-                    .foregroundColor(BridgeColors.soft)
+                    .font(.system(size: 10).monospacedDigit())
+                    .foregroundColor(Color.white.opacity(0.75))
+                    .frame(width: 40, alignment: .trailing)
             }
         }
     }
@@ -571,6 +526,8 @@ struct MaskedIpToggleView: View {
 struct NotificationCardView: View {
     let notification: BridgeNotification
     @ObservedObject var manager: BridgeNotificationManager
+    /// Shown next to the app name when two phones are connected.
+    var sourceDeviceName: String? = nil
 
     private var replyBinding: Binding<String> {
         Binding(
@@ -600,21 +557,28 @@ struct NotificationCardView: View {
                 }
 
                 Text(notification.app ?? "Phone")
-                    .font(.custom("PlusJakartaSans-SemiBold", size: 12.5))
+                    .font(.system(size: 12.5, weight: .semibold))
                     .foregroundColor(BridgeColors.text)
                     .lineLimit(1)
+
+                if let source = sourceDeviceName {
+                    Text("· \(source)")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(BridgeColors.soft)
+                        .lineLimit(1)
+                }
 
                 Text("•")
                     .font(.system(size: 10))
                     .foregroundColor(BridgeColors.muted)
 
                 Text(notification.relativeTimeText)
-                    .font(.custom("PlusJakartaSans-Regular", size: 11))
+                    .font(.system(size: 11, weight: .regular))
                     .foregroundColor(BridgeColors.muted)
 
                 if let count = notification.messages?.count, count > 1 {
                     Text("\(count)")
-                        .font(.custom("PlusJakartaSans-SemiBold", size: 10))
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundColor(BridgeColors.lime)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1.5)
@@ -641,7 +605,7 @@ struct NotificationCardView: View {
             // Title (Sender or conversation name)
             if let title = notification.title, !title.isEmpty {
                 Text(title)
-                    .font(.custom("PlusJakartaSans-SemiBold", size: 13.5))
+                    .font(.system(size: 13.5, weight: .semibold))
                     .foregroundColor(BridgeColors.text)
                     .lineLimit(2)
             }
@@ -653,11 +617,11 @@ struct NotificationCardView: View {
                         VStack(alignment: .leading, spacing: 1.5) {
                             if let sender = msg.sender, !sender.isEmpty, sender != notification.title {
                                 Text(sender)
-                                    .font(.custom("PlusJakartaSans-SemiBold", size: 11))
+                                    .font(.system(size: 11, weight: .semibold))
                                     .foregroundColor(BridgeColors.lime)
                             }
                             Text(msg.text)
-                                .font(.custom("PlusJakartaSans-Regular", size: 12))
+                                .font(.system(size: 12, weight: .regular))
                                 .foregroundColor(BridgeColors.soft)
                                 .lineSpacing(2)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -666,7 +630,7 @@ struct NotificationCardView: View {
                 }
             } else if let text = notification.text, !text.isEmpty {
                 Text(text)
-                    .font(.custom("PlusJakartaSans-Regular", size: 12))
+                    .font(.system(size: 12, weight: .regular))
                     .foregroundColor(BridgeColors.soft)
                     .lineSpacing(2.5)
                     .fixedSize(horizontal: false, vertical: true)
@@ -679,7 +643,7 @@ struct NotificationCardView: View {
                         submitReply(actionId: replyAction.id)
                     })
                     .textFieldStyle(.plain)
-                    .font(.custom("PlusJakartaSans-Regular", size: 12))
+                    .font(.system(size: 12, weight: .regular))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
                     .background(
@@ -695,7 +659,7 @@ struct NotificationCardView: View {
                         submitReply(actionId: replyAction.id)
                     }) {
                         Text("Send")
-                            .font(.custom("PlusJakartaSans-SemiBold", size: 11.5))
+                            .font(.system(size: 11.5, weight: .semibold))
                             .foregroundColor(BridgeColors.ink)
                             .padding(.horizontal, 12)
                             .frame(height: 28)
@@ -718,7 +682,7 @@ struct NotificationCardView: View {
                         .foregroundColor(BridgeColors.coral)
 
                     Text(errorMsg)
-                        .font(.custom("PlusJakartaSans-Regular", size: 11))
+                        .font(.system(size: 11, weight: .regular))
                         .foregroundColor(BridgeColors.coral)
 
                     Spacer()
@@ -728,7 +692,7 @@ struct NotificationCardView: View {
                             submitReply(actionId: replyAction.id)
                         }) {
                             Text("Retry")
-                                .font(.custom("PlusJakartaSans-SemiBold", size: 11))
+                                .font(.system(size: 11, weight: .semibold))
                                 .foregroundColor(BridgeColors.coral)
                                 .underline()
                         }
@@ -746,7 +710,7 @@ struct NotificationCardView: View {
                             manager.sendAction(id: notification.id, actionId: action.id)
                         }) {
                             Text(action.title)
-                                .font(.custom("PlusJakartaSans-Medium", size: 11))
+                                .font(.system(size: 11, weight: .medium))
                                 .foregroundColor(BridgeColors.soft)
                                 .padding(.horizontal, 10)
                                 .frame(height: 24)
@@ -762,14 +726,7 @@ struct NotificationCardView: View {
             }
         }
         .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 14)
-                .fill(BridgeColors.panel)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14)
-                .stroke(BridgeColors.line2.opacity(0.4), lineWidth: 1)
-        )
+        .bridgeCard()
     }
 
     private func submitReply(actionId: Int) {
@@ -816,7 +773,7 @@ struct FileTransferCardView: View {
                             .foregroundColor(BridgeColors.muted)
 
                         Text(item.fileName)
-                            .font(.custom("PlusJakartaSans-SemiBold", size: 12.5))
+                            .font(.system(size: 12.5, weight: .semibold))
                             .foregroundColor(BridgeColors.text)
                             .lineLimit(1)
                             .truncationMode(.middle)
@@ -824,14 +781,14 @@ struct FileTransferCardView: View {
                     }
 
                     Text(statusSubtitle)
-                        .font(.custom("DMMono-Regular", size: 10.5))
+                        .font(.system(size: 10.5, weight: .regular).monospacedDigit())
                         .foregroundColor(isFailed ? BridgeColors.coral : (item.status == .cancelled ? BridgeColors.muted : (item.status == .completed ? BridgeColors.lime : BridgeColors.muted)))
                         .lineLimit(1)
                         .help(item.status == .completed ? "\(item.direction == .incoming ? "Received from" : "Sent to") \(item.deviceName) (\(item.formattedTotalSize))" : statusSubtitle)
 
                     if item.status == .transferring && !item.remainingTimeText.isEmpty {
                         Text(item.remainingTimeText)
-                            .font(.custom("PlusJakartaSans-Medium", size: 10))
+                            .font(.system(size: 10, weight: .medium))
                             .foregroundColor(BridgeColors.soft)
                             .lineLimit(1)
                     }
@@ -846,7 +803,7 @@ struct FileTransferCardView: View {
                             manager.acceptIncomingTransfer(item)
                         }) {
                             Text("Accept")
-                                .font(.custom("PlusJakartaSans-SemiBold", size: 11))
+                                .font(.system(size: 11, weight: .semibold))
                                 .foregroundColor(BridgeColors.ink)
                                 .padding(.horizontal, 10)
                                 .frame(height: 24)
@@ -967,7 +924,7 @@ struct FileTransferCardView: View {
                                 NSWorkspace.shared.open(savedURL)
                             }) {
                                 Text("Open")
-                                    .font(.custom("PlusJakartaSans-SemiBold", size: 11))
+                                    .font(.system(size: 11, weight: .semibold))
                                     .foregroundColor(BridgeColors.lime)
                                     .padding(.horizontal, 8)
                                     .frame(height: 24)
@@ -984,7 +941,7 @@ struct FileTransferCardView: View {
                                 manager.openFilesAndFoldersSettings()
                             }) {
                                 Text("Settings")
-                                    .font(.custom("PlusJakartaSans-SemiBold", size: 11))
+                                    .font(.system(size: 11, weight: .semibold))
                                     .foregroundColor(BridgeColors.lime)
                                     .padding(.horizontal, 8)
                                     .frame(height: 24)
@@ -1000,7 +957,7 @@ struct FileTransferCardView: View {
                                 manager.retryTransfer(id: item.id)
                             }) {
                                 Text("Retry")
-                                    .font(.custom("PlusJakartaSans-SemiBold", size: 11))
+                                    .font(.system(size: 11, weight: .semibold))
                                     .foregroundColor(BridgeColors.lime)
                                     .padding(.horizontal, 8)
                                     .frame(height: 24)
@@ -1068,7 +1025,7 @@ struct FileTransferCardView: View {
                         .font(.system(size: 9.5))
                         .foregroundColor(BridgeColors.amber)
                     Text("Executable file · Verify sender before opening")
-                        .font(.custom("PlusJakartaSans-Medium", size: 10.5))
+                        .font(.system(size: 10.5, weight: .medium))
                         .foregroundColor(BridgeColors.amber)
                     Spacer()
                 }
@@ -1256,10 +1213,10 @@ struct MacSaveLocationRow: View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Location to Save Files")
-                    .font(.custom("PlusJakartaSans-Medium", size: 13))
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundColor(BridgeColors.text)
                 Text(fileTransferManager.saveLocationDisplayName)
-                    .font(.custom("PlusJakartaSans-Regular", size: 11.5))
+                    .font(.system(size: 11.5, weight: .regular))
                     .foregroundColor(BridgeColors.muted)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -1271,7 +1228,7 @@ struct MacSaveLocationRow: View {
                         fileTransferManager.resetSaveLocation()
                     }, label: {
                         Text("Reset")
-                            .font(.custom("PlusJakartaSans-Medium", size: 11))
+                            .font(.system(size: 11, weight: .medium))
                             .foregroundColor(BridgeColors.muted)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
@@ -1285,7 +1242,7 @@ struct MacSaveLocationRow: View {
                     fileTransferManager.chooseSaveLocation()
                 }, label: {
                     Text("Change")
-                        .font(.custom("PlusJakartaSans-Medium", size: 11))
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundColor(BridgeColors.lime)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
@@ -1294,1546 +1251,6 @@ struct MacSaveLocationRow: View {
                 })
                 .buttonStyle(PlainButtonStyle())
             }
-        }
-    }
-}
-
-struct BridgeMenuView: View {
-    @ObservedObject var model: BridgeModel
-    @ObservedObject var notifManager: BridgeNotificationManager = BridgeNotificationManager.shared
-    @ObservedObject var fileTransferManager: BridgeFileTransferManager = BridgeFileTransferManager.shared
-    @ObservedObject var axObserver: AXNotificationObserver = AXNotificationObserver.shared
-
-    private var isPairedOrConnected: Bool {
-        model.isConnected || model.pairedDevice != nil
-    }
-
-    private var activeFileTransferCount: Int {
-        fileTransferManager.transfers.filter { $0.status.isActive }.count
-    }
-
-    private var notificationCardsList: some View {
-        VStack(spacing: 8) {
-            ForEach(notifManager.activeNotifications) { notif in
-                NotificationCardView(notification: notif, manager: notifManager)
-            }
-        }
-    }
-
-    private var fileTransferCardsList: some View {
-        VStack(spacing: 8) {
-            ForEach(fileTransferManager.transfers) { item in
-                FileTransferCardView(item: item, manager: fileTransferManager)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func pairingCardView(isAddingAnotherPhone: Bool) -> some View {
-        let qrSize: CGFloat = isAddingAnotherPhone ? 148 : 176
-        VStack(spacing: isAddingAnotherPhone ? 10 : 12) {
-            Text(isAddingAnotherPhone ? "ADD ANOTHER PHONE" : "PAIR YOUR PHONE")
-                .font(.custom("DMMono-Regular", size: 11))
-                .foregroundColor(BridgeColors.muted)
-                .kerning(1.54)
-                .padding(.top, 2)
-
-            // Off-white QR tile
-            ZStack {
-                RoundedRectangle(cornerRadius: 18)
-                    .fill(BridgeColors.text)
-                    .frame(width: qrSize, height: qrSize)
-
-                if let qrImg = model.qrCodeImage {
-                    Image(nsImage: qrImg)
-                        .interpolation(.none)
-                        .resizable()
-                        .scaledToFit()
-                        .padding(isAddingAnotherPhone ? 10 : 12)
-                        .frame(width: qrSize, height: qrSize)
-                }
-            }
-
-            VStack(spacing: 3) {
-                Text("Open Bridge on your Android phone and scan this QR code to connect.")
-                    .font(.custom("PlusJakartaSans-Regular", size: 12.5))
-                    .foregroundColor(BridgeColors.soft)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 8)
-
-                if isAddingAnotherPhone {
-                    Text("Your existing phone will remain connected while pairing another phone.")
-                        .font(.custom("PlusJakartaSans-Regular", size: 11.5))
-                        .foregroundColor(BridgeColors.muted)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 10)
-                        .padding(.top, 1)
-                }
-            }
-
-            // Rule
-            Rectangle()
-                .fill(BridgeColors.line)
-                .frame(height: 1)
-                .padding(.horizontal, 4)
-
-            // 6-digit code area with PAIRING CODE label
-            VStack(spacing: 4) {
-                Text("PAIRING CODE")
-                    .font(.custom("DMMono-Regular", size: 10))
-                    .foregroundColor(BridgeColors.muted)
-                    .kerning(1.2)
-
-                HStack(spacing: 12) {
-                    Text(model.formattedCode)
-                        .font(.custom("DMMono-Medium", size: isAddingAnotherPhone ? 27 : 30))
-                        .foregroundColor(BridgeColors.lime)
-                        .kerning(1.8)
-
-                    Button(action: {
-                        model.copyPairingCode()
-                    }) {
-                        Text(model.copiedNotice ? "Copied" : "Copy")
-                            .font(.custom("PlusJakartaSans-Medium", size: 13.5))
-                            .foregroundColor(model.copiedNotice ? BridgeColors.ink : BridgeColors.text)
-                            .frame(minWidth: 80, minHeight: isAddingAnotherPhone ? 38 : 44)
-                            .background(
-                                RoundedRectangle(cornerRadius: 12)
-                                    .fill(model.copiedNotice ? BridgeColors.lime : Color.clear)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12)
-                                    .stroke(model.copiedNotice ? BridgeColors.lime : BridgeColors.line2, lineWidth: 1)
-                            )
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.bottom, 2)
-        }
-        .padding(isAddingAnotherPhone ? 15 : 18)
-        .frame(maxWidth: .infinity)
-        .background(
-            RoundedRectangle(cornerRadius: 22)
-                .fill(BridgeColors.panel)
-        )
-    }
-
-    @ViewBuilder
-    private var deviceCardsSection: some View {
-        VStack(spacing: 10) {
-            if !model.connectedDevicesList.isEmpty {
-                ForEach(model.connectedDevicesList) { device in
-                    VStack(spacing: 16) {
-                        HStack(spacing: 12) {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 12)
-                                    .fill(device.isConnected ? BridgeColors.lime : BridgeColors.line)
-                                    .frame(width: 40, height: 40)
-
-                                Image(systemName: "iphone")
-                                    .font(.system(size: 18, weight: .semibold))
-                                    .foregroundColor(device.isConnected ? BridgeColors.ink : BridgeColors.soft)
-                            }
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(formatDisplayDeviceName(device.name))
-                                    .font(.custom("PlusJakartaSans-Medium", size: 14))
-                                    .foregroundColor(BridgeColors.text)
-                                    .kerning(-0.15)
-                                    .lineLimit(1)
-                                    .fixedSize(horizontal: false, vertical: true)
-
-                                if device.isConnected {
-                                    Text("Connected · Same Wi-Fi")
-                                        .font(.custom("PlusJakartaSans-Regular", size: 11.5))
-                                        .foregroundColor(BridgeColors.muted)
-                                        .lineLimit(1)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                } else {
-                                    Text("Disconnected · Tap Connect on phone")
-                                        .font(.custom("PlusJakartaSans-Regular", size: 11.5))
-                                        .foregroundColor(BridgeColors.muted)
-                                        .lineLimit(1)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                            }
-
-                            Spacer(minLength: 8)
-
-                            BatteryRingView(
-                                level: device.batteryLevel,
-                                isCharging: device.isCharging,
-                                isStale: model.isBatteryStale(device)
-                            )
-                        }
-
-                        // 4-Tile Quick Panel: Sound (Normal -> Vibrate -> Silent), Do Not Disturb, Mirror Phone, Ring the Phone
-                        HStack(alignment: .top, spacing: 8) {
-                            // 1. Sound (Normal -> Vibrate -> Silent -> Normal)
-                            let soundFill: Color = {
-                                switch device.ringerMode {
-                                case .normal: return BridgeColors.activeTab
-                                case .vibrate: return BridgeColors.amber.opacity(0.16)
-                                case .silent: return BridgeColors.coral.opacity(0.12)
-                                }
-                            }()
-                            let soundBorder: Color = {
-                                switch device.ringerMode {
-                                case .normal: return BridgeColors.lime.opacity(0.35)
-                                case .vibrate: return BridgeColors.amber.opacity(0.45)
-                                case .silent: return BridgeColors.coral.opacity(0.42)
-                                }
-                            }()
-                            let soundIconColor: Color = {
-                                switch device.ringerMode {
-                                case .normal: return BridgeColors.lime
-                                case .vibrate: return BridgeColors.amber
-                                case .silent: return BridgeColors.coral
-                                }
-                            }()
-                            QuickControlTileButton(
-                                iconName: device.ringerMode.symbolName,
-                                label: device.ringerMode.displayName,
-                                fillColor: soundFill,
-                                borderColor: soundBorder,
-                                iconColor: soundIconColor,
-                                labelColor: BridgeColors.soft,
-                                helpText: "Android Sound Mode (Sound → Vibrate → Silent)",
-                                isPending: model.pendingRingerDeviceIds.contains(device.id)
-                            ) {
-                                model.cycleRingerMode(for: device)
-                            }
-
-                            // 2. Do Not Disturb (Android only)
-                            QuickControlTileButton(
-                                iconName: device.isDndEnabled ? "moon.fill" : "minus.circle",
-                                label: "Do Not\nDisturb",
-                                fillColor: device.isDndEnabled ? BridgeColors.activeTab : BridgeColors.bg.opacity(0.75),
-                                borderColor: device.isDndEnabled ? BridgeColors.lime.opacity(0.35) : BridgeColors.line2,
-                                iconColor: device.isDndEnabled ? BridgeColors.lime : BridgeColors.soft,
-                                labelColor: device.isDndEnabled ? BridgeColors.text : BridgeColors.soft,
-                                helpText: device.isDndEnabled ? "Turn off Android Do Not Disturb on \(device.name)" : "Turn on Android Do Not Disturb on \(device.name)",
-                                isPending: model.pendingDndDeviceIds.contains(device.id)
-                            ) {
-                                model.toggleDnd(for: device)
-                            }
-
-                            // 3. Mirror Phone
-                            let mirrorState = model.phoneMirrorState(for: device)
-                            let isMirrorActive = (mirrorState == .streaming)
-                            let isMirrorPending = (mirrorState == .waitingForPhone)
-                            let isMirrorHighlighted = isMirrorActive || isMirrorPending
-                            QuickControlTileButton(
-                                iconName: "rectangle.on.rectangle.fill",
-                                label: isMirrorActive ? "Stop\nMirroring" : (isMirrorPending ? "Starting\nMirror…" : "Mirror\nPhone"),
-                                fillColor: isMirrorHighlighted ? BridgeColors.activeTab : BridgeColors.bg.opacity(0.75),
-                                borderColor: isMirrorHighlighted ? BridgeColors.lime.opacity(0.35) : BridgeColors.line2,
-                                iconColor: isMirrorHighlighted ? BridgeColors.lime : BridgeColors.soft,
-                                labelColor: isMirrorHighlighted ? BridgeColors.text : BridgeColors.soft,
-                                helpText: isMirrorActive ? "Stop mirroring \(device.name)" : "Mirror \(device.name) screen on this Mac",
-                                isPending: isMirrorPending
-                            ) {
-                                model.togglePhoneMirroring(for: device)
-                            }
-
-                            // 4. Ring the Phone (temporary Find My Phone action)
-                            QuickControlTileButton(
-                                iconName: device.isRingingPhone ? "bell.and.waves.left.and.right.fill" : "bell.fill",
-                                label: device.isRingingPhone ? "Stop\nRinging" : "Ring the\nPhone",
-                                fillColor: device.isRingingPhone ? BridgeColors.coral.opacity(0.16) : BridgeColors.bg.opacity(0.75),
-                                borderColor: device.isRingingPhone ? BridgeColors.coral.opacity(0.55) : BridgeColors.line2,
-                                iconColor: device.isRingingPhone ? BridgeColors.coral : BridgeColors.soft,
-                                labelColor: device.isRingingPhone ? BridgeColors.coral : BridgeColors.soft,
-                                helpText: device.isRingingPhone ? "Stop ringing \(device.name)" : "Ring \(device.name) until stopped",
-                                isPending: model.pendingRingDeviceIds.contains(device.id)
-                            ) {
-                                model.toggleRingPhone(for: device)
-                            }
-                        }
-
-                        if let errHint = model.controlErrorHints[device.id] {
-                            HStack(spacing: 6) {
-                                Circle()
-                                    .fill(BridgeColors.coral)
-                                    .frame(width: 6, height: 6)
-                                Text(errHint)
-                                    .font(.custom("PlusJakartaSans-Regular", size: 11))
-                                    .foregroundColor(BridgeColors.coral)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        } else if case .error(let mirrorErr) = model.phoneMirrorState(for: device) {
-                            HStack(spacing: 6) {
-                                Circle()
-                                    .fill(BridgeColors.coral)
-                                    .frame(width: 6, height: 6)
-                                Text(mirrorErr)
-                                    .font(.custom("PlusJakartaSans-Regular", size: 11))
-                                    .foregroundColor(BridgeColors.coral)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        } else if model.dndHintDeviceIds.contains(device.id) && !device.hasDndPermission {
-                            HStack(spacing: 6) {
-                                Circle()
-                                    .fill(BridgeColors.coral)
-                                    .frame(width: 6, height: 6)
-                                Text("Grant Do Not Disturb access in Bridge on \(device.name).")
-                                    .font(.custom("PlusJakartaSans-Regular", size: 11))
-                                    .foregroundColor(BridgeColors.coral)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-
-                        if let media = device.mediaInfo, media.isActive {
-                            NowPlayingCardView(device: device, media: media, model: model)
-                        }
-
-                        Divider().background(BridgeColors.line.opacity(0.6))
-
-                        HStack(spacing: 8) {
-                            Button(action: {
-                                model.disconnect(deviceId: device.id)
-                            }) {
-                                HStack(spacing: 6) {
-                                    Image(systemName: "power")
-                                        .font(.system(size: 11.5, weight: .semibold))
-                                    Text("Disconnect")
-                                        .font(.custom("PlusJakartaSans-Medium", size: 12.5))
-                                }
-                                .foregroundColor(BridgeColors.soft)
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 34)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 10)
-                                        .fill(BridgeColors.bg.opacity(0.7))
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 10)
-                                        .stroke(BridgeColors.line2, lineWidth: 1)
-                                )
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .help("Disconnect \(device.name) without unpairing")
-
-                            Button(action: {
-                                model.deviceToUnpair = device
-                                model.showUnpairConfirmation = true
-                            }) {
-                                HStack(spacing: 6) {
-                                    UnlinkIconShape()
-                                        .stroke(
-                                            BridgeColors.coral,
-                                            style: StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round)
-                                        )
-                                        .frame(width: 12.5, height: 12.5)
-                                    Text("Unpair")
-                                        .font(.custom("PlusJakartaSans-Medium", size: 12.5))
-                                }
-                                .foregroundColor(BridgeColors.coral)
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 34)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 10)
-                                        .fill(BridgeColors.coral.opacity(0.08))
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 10)
-                                        .stroke(BridgeColors.coral.opacity(0.38), lineWidth: 1)
-                                )
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .help("Unpair \(device.name)")
-                        }
-                    }
-                    .padding(.horizontal, 15)
-                    .padding(.vertical, 16)
-                    .frame(maxWidth: .infinity)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .background(
-                        RoundedRectangle(cornerRadius: 18)
-                            .fill(BridgeColors.panel)
-                    )
-                }
-            } else {
-                HStack(spacing: 12) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 12)
-                            .fill(model.isConnected ? BridgeColors.lime : BridgeColors.line)
-                            .frame(width: 40, height: 40)
-
-                        Image(systemName: "iphone")
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundColor(model.isConnected ? BridgeColors.ink : BridgeColors.soft)
-                    }
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(formatDisplayDeviceName(model.connectedDevice ?? model.pairedDevice ?? "Phone"))
-                            .font(.custom("PlusJakartaSans-Medium", size: 14))
-                            .foregroundColor(BridgeColors.text)
-                            .kerning(-0.15)
-                            .lineLimit(1)
-                            .fixedSize(horizontal: false, vertical: true)
-
-                        Text(model.isConnected ? "Connected · Same Wi-Fi" : "Disconnected · Tap Connect in Bridge on your phone")
-                            .font(.custom("PlusJakartaSans-Regular", size: 11.5))
-                            .foregroundColor(BridgeColors.muted)
-                            .lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .layoutPriority(1)
-
-                    Spacer(minLength: 6)
-
-                    Button(action: {
-                        model.deviceToUnpair = nil
-                        model.showUnpairConfirmation = true
-                    }) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 10)
-                                .fill(BridgeColors.coral.opacity(0.08))
-                                .frame(width: 34, height: 34)
-
-                            RoundedRectangle(cornerRadius: 10)
-                                .stroke(BridgeColors.coral.opacity(0.38), lineWidth: 1)
-                                .frame(width: 34, height: 34)
-
-                            UnlinkIconShape()
-                                .stroke(
-                                    BridgeColors.coral,
-                                    style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round)
-                                )
-                                .frame(width: 15, height: 15)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Unpair this phone")
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 13)
-                .frame(maxWidth: .infinity)
-                .fixedSize(horizontal: false, vertical: true)
-                .background(
-                    RoundedRectangle(cornerRadius: 18)
-                        .fill(BridgeColors.panel)
-                )
-            }
-        }
-    }
-
-    private var addAnotherPhoneButton: some View {
-        Button(action: {
-            model.showPairingSection.toggle()
-        }) {
-            HStack(spacing: 6) {
-                Image(systemName: model.showPairingSection ? "chevron.up" : "plus.circle.fill")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundColor(BridgeColors.lime)
-
-                Text(model.showPairingSection ? "Hide pairing code" : "Add another phone")
-                    .font(.custom("PlusJakartaSans-Medium", size: 13))
-                    .foregroundColor(BridgeColors.soft)
-            }
-            .frame(maxWidth: .infinity)
-            .frame(height: 36)
-            .background(
-                RoundedRectangle(cornerRadius: 12)
-                    .fill(BridgeColors.panel)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 12)
-                    .stroke(BridgeColors.line, lineWidth: 1)
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .fixedSize(horizontal: false, vertical: true)
-    }
-
-    @ViewBuilder
-    private var settingsSectionsView: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            // Section 1: Synced Settings
-            VStack(alignment: .leading, spacing: 6) {
-                Text("SYNCED SETTINGS")
-                    .font(.custom("DMMono-Regular", size: 10.5))
-                    .foregroundColor(BridgeColors.muted)
-                    .kerning(1.0)
-                    .padding(.leading, 2)
-
-                VStack(alignment: .leading, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Notifications")
-                                    .font(.custom("PlusJakartaSans-Medium", size: 13))
-                                    .foregroundColor(BridgeColors.text)
-                                Text("Sync notifications between your Mac and Android phone.")
-                                    .font(.custom("PlusJakartaSans-Regular", size: 11.5))
-                                    .foregroundColor(BridgeColors.muted)
-                            }
-                            Spacer()
-                            Toggle("", isOn: $notifManager.isMasterNotificationsEnabled)
-                                .labelsHidden()
-                                .toggleStyle(BridgeSwitchToggleStyle())
-                        }
-
-                        if !notifManager.isMasterNotificationsEnabled {
-                            HStack(spacing: 6) {
-                                Circle()
-                                    .fill(BridgeColors.coral)
-                                    .frame(width: 6, height: 6)
-                                Text("Paused while notification sync is off.")
-                                    .font(.custom("PlusJakartaSans-Medium", size: 11.5))
-                                    .foregroundColor(BridgeColors.coral)
-                            }
-                            .padding(.top, 2)
-                        }
-                    }
-
-                    HStack(alignment: .top, spacing: 10) {
-                        Rectangle()
-                            .fill(notifManager.isMasterNotificationsEnabled ? BridgeColors.lime.opacity(0.45) : BridgeColors.line)
-                            .frame(width: 2)
-                            .cornerRadius(1)
-                            .padding(.vertical, 2)
-                            .padding(.leading, 4)
-
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Android Notifications")
-                                        .font(.custom("PlusJakartaSans-Medium", size: 13))
-                                        .foregroundColor(BridgeColors.text)
-                                    Text("Show phone notifications on this Mac")
-                                        .font(.custom("PlusJakartaSans-Regular", size: 11.5))
-                                        .foregroundColor(BridgeColors.muted)
-                                }
-                                Spacer()
-                                Toggle("", isOn: $notifManager.isMirroringEnabled)
-                                    .labelsHidden()
-                                    .toggleStyle(BridgeSwitchToggleStyle())
-                                    .disabled(!notifManager.isMasterNotificationsEnabled)
-                            }
-
-                            Divider().background(BridgeColors.line.opacity(0.6))
-
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Mac Notifications")
-                                        .font(.custom("PlusJakartaSans-Medium", size: 13))
-                                        .foregroundColor(BridgeColors.text)
-                                    Text("Show Mac notifications on your phone")
-                                        .font(.custom("PlusJakartaSans-Regular", size: 11.5))
-                                        .foregroundColor(BridgeColors.muted)
-                                }
-                                Spacer()
-                                Toggle("", isOn: $notifManager.isMacAlertsForwardingEnabled)
-                                    .labelsHidden()
-                                    .toggleStyle(BridgeSwitchToggleStyle())
-                                    .disabled(!notifManager.isMasterNotificationsEnabled)
-                            }
-                        }
-                    }
-                    .opacity(notifManager.isMasterNotificationsEnabled ? 1.0 : 0.45)
-
-                    Divider().background(BridgeColors.line.opacity(0.6))
-
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Auto-Accept Incoming Files")
-                                .font(.custom("PlusJakartaSans-Medium", size: 13))
-                                .foregroundColor(BridgeColors.text)
-                            Text("Automatically accept incoming files without prompting.")
-                                .font(.custom("PlusJakartaSans-Regular", size: 11.5))
-                                .foregroundColor(BridgeColors.muted)
-                        }
-                        Spacer()
-                        Toggle("", isOn: $fileTransferManager.autoAcceptIncomingFiles)
-                            .labelsHidden()
-                            .toggleStyle(BridgeSwitchToggleStyle())
-                    }
-
-                    Divider().background(BridgeColors.line.opacity(0.6))
-
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Calls on Mac")
-                                .font(.custom("PlusJakartaSans-Medium", size: 13))
-                                .foregroundColor(BridgeColors.text)
-                            Text("Show incoming phone calls on your Mac so you can answer or manage them here.")
-                                .font(.custom("PlusJakartaSans-Regular", size: 11.5))
-                                .foregroundColor(BridgeColors.muted)
-                        }
-                        Spacer()
-                        Toggle("", isOn: $notifManager.isCallsOnMacEnabled)
-                            .labelsHidden()
-                            .toggleStyle(BridgeSwitchToggleStyle())
-                    }
-                }
-                .padding(13)
-                .background(
-                    RoundedRectangle(cornerRadius: 16)
-                        .fill(BridgeColors.panel)
-                )
-            }
-
-            // Section 2: Mac-Only Settings
-            VStack(alignment: .leading, spacing: 6) {
-                Text("MAC ONLY")
-                    .font(.custom("DMMono-Regular", size: 10.5))
-                    .foregroundColor(BridgeColors.muted)
-                    .kerning(1.0)
-                    .padding(.leading, 2)
-
-                VStack(alignment: .leading, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Launch at Login")
-                                    .font(.custom("PlusJakartaSans-Medium", size: 13))
-                                    .foregroundColor(BridgeColors.text)
-                                Text("Start Bridge automatically when you log in to your Mac.")
-                                    .font(.custom("PlusJakartaSans-Regular", size: 11.5))
-                                    .foregroundColor(BridgeColors.muted)
-                            }
-                            Spacer()
-                            Toggle("", isOn: Binding(
-                                get: { model.isLaunchAtLoginEnabled },
-                                set: { model.setLaunchAtLogin(enabled: $0) }
-                            ))
-                            .labelsHidden()
-                            .toggleStyle(BridgeSwitchToggleStyle())
-                        }
-
-                        if model.launchAtLoginRequiresApproval {
-                            Button(action: {
-                                model.openLoginItemsSettings()
-                            }) {
-                                HStack(spacing: 6) {
-                                    Circle()
-                                        .fill(BridgeColors.coral)
-                                        .frame(width: 6, height: 6)
-                                    Text("Allow Bridge in System Settings → Login Items")
-                                        .font(.custom("PlusJakartaSans-Medium", size: 11.5))
-                                        .foregroundColor(BridgeColors.coral)
-                                    Spacer()
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .foregroundColor(BridgeColors.muted)
-                                }
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        } else if let errorText = model.launchAtLoginError {
-                            HStack(spacing: 6) {
-                                Circle()
-                                    .fill(BridgeColors.coral)
-                                    .frame(width: 6, height: 6)
-                                Text(errorText)
-                                    .font(.custom("PlusJakartaSans-Medium", size: 11.5))
-                                    .foregroundColor(BridgeColors.coral)
-                                Spacer()
-                                Button(action: {
-                                    model.openLoginItemsSettings()
-                                }) {
-                                    Text("Login Items")
-                                        .font(.custom("PlusJakartaSans-SemiBold", size: 11))
-                                        .foregroundColor(BridgeColors.lime)
-                                        .underline()
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-
-                    Divider().background(BridgeColors.line.opacity(0.6))
-
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Auto-Pause Mac Media")
-                                .font(.custom("PlusJakartaSans-Medium", size: 13))
-                                .foregroundColor(BridgeColors.text)
-                            Text("Pause music and videos on your Mac when a phone call arrives.")
-                                .font(.custom("PlusJakartaSans-Regular", size: 11.5))
-                                .foregroundColor(BridgeColors.muted)
-                        }
-                        Spacer()
-                        Toggle("", isOn: $model.isAutoPauseMacMediaEnabled)
-                            .labelsHidden()
-                            .toggleStyle(BridgeSwitchToggleStyle())
-                            .disabled(!model.isAnyGetCallOnMacEnabled)
-                    }
-                    .opacity(model.isAnyGetCallOnMacEnabled ? 1.0 : 0.45)
-
-                    Divider().background(BridgeColors.line.opacity(0.6))
-
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Low Battery Alert")
-                                .font(.custom("PlusJakartaSans-Medium", size: 13))
-                                .foregroundColor(BridgeColors.text)
-                            Text("Notify when your phone battery drops to 15% or below.")
-                                .font(.custom("PlusJakartaSans-Regular", size: 11.5))
-                                .foregroundColor(BridgeColors.muted)
-                        }
-                        Spacer()
-                        Toggle("", isOn: $model.isLowBatteryAlertEnabled)
-                            .labelsHidden()
-                            .toggleStyle(BridgeSwitchToggleStyle())
-                    }
-
-                    Divider().background(BridgeColors.line.opacity(0.6))
-
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Play Notification Sounds")
-                                .font(.custom("PlusJakartaSans-Medium", size: 13))
-                                .foregroundColor(BridgeColors.text)
-                            Text("Play a sound when a phone notification arrives.")
-                                .font(.custom("PlusJakartaSans-Regular", size: 11.5))
-                                .foregroundColor(BridgeColors.muted)
-                        }
-                        Spacer()
-                        Toggle("", isOn: $notifManager.isSoundEnabled)
-                            .labelsHidden()
-                            .toggleStyle(BridgeSwitchToggleStyle())
-                            .disabled(!notifManager.isEffectiveAndroidReceiveEnabled)
-                    }
-                    .opacity(notifManager.isEffectiveAndroidReceiveEnabled ? 1.0 : 0.45)
-
-                    Divider().background(BridgeColors.line.opacity(0.6))
-
-                    MacSaveLocationRow(fileTransferManager: fileTransferManager)
-
-                    if !notifManager.isSystemNotificationAllowed {
-                        Divider().background(BridgeColors.line.opacity(0.6))
-
-                        Button(action: {
-                            notifManager.openNotificationSettings()
-                        }) {
-                            HStack(alignment: .top, spacing: 10) {
-                                Image(systemName: "bell.badge.fill")
-                                    .font(.system(size: 13))
-                                    .foregroundColor(BridgeColors.coral)
-                                    .padding(.top, 2)
-
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Mac Banner Notifications")
-                                        .font(.custom("PlusJakartaSans-Medium", size: 13))
-                                        .foregroundColor(BridgeColors.text)
-                                    Text("Allow Bridge in System Settings → Notifications.")
-                                        .font(.custom("PlusJakartaSans-Regular", size: 11.5))
-                                        .foregroundColor(BridgeColors.muted)
-                                }
-
-                                Spacer()
-
-                                HStack(spacing: 4) {
-                                    Text("Required")
-                                        .font(.custom("PlusJakartaSans-SemiBold", size: 10))
-                                        .foregroundColor(BridgeColors.coral)
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 3)
-                                        .background(
-                                            Capsule().fill(BridgeColors.coral.opacity(0.16))
-                                        )
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .foregroundColor(BridgeColors.muted)
-                                }
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    if !axObserver.isAccessibilityTrusted {
-                        Divider().background(BridgeColors.line.opacity(0.6))
-
-                        Button(action: {
-                            axObserver.promptAccessibilityPermissions()
-                        }) {
-                            HStack(alignment: .top, spacing: 10) {
-                                Image(systemName: "hand.raised.fill")
-                                    .font(.system(size: 13))
-                                    .foregroundColor(BridgeColors.coral)
-                                    .padding(.top, 2)
-
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Mac Accessibility Permission")
-                                        .font(.custom("PlusJakartaSans-Medium", size: 13))
-                                        .foregroundColor(BridgeColors.text)
-                                    Text("Grant Accessibility permission in System Settings.")
-                                        .font(.custom("PlusJakartaSans-Regular", size: 11.5))
-                                        .foregroundColor(BridgeColors.muted)
-                                }
-
-                                Spacer()
-
-                                HStack(spacing: 4) {
-                                    Text("Required")
-                                        .font(.custom("PlusJakartaSans-SemiBold", size: 10))
-                                        .foregroundColor(BridgeColors.coral)
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 3)
-                                        .background(
-                                            Capsule().fill(BridgeColors.coral.opacity(0.16))
-                                        )
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .foregroundColor(BridgeColors.muted)
-                                }
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    if !fileTransferManager.isFilesAndFoldersAllowed {
-                        Divider().background(BridgeColors.line.opacity(0.6))
-
-                        Button(action: {
-                            fileTransferManager.openFilesAndFoldersSettings()
-                        }) {
-                            HStack(alignment: .top, spacing: 10) {
-                                Image(systemName: "folder.badge.gearshape")
-                                    .font(.system(size: 13))
-                                    .foregroundColor(BridgeColors.coral)
-                                    .padding(.top, 2)
-
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Mac Files & Folders Access")
-                                        .font(.custom("PlusJakartaSans-Medium", size: 13))
-                                        .foregroundColor(BridgeColors.text)
-                                    Text("Allow Bridge to send files from your Documents folder.")
-                                        .font(.custom("PlusJakartaSans-Regular", size: 11.5))
-                                        .foregroundColor(BridgeColors.muted)
-                                }
-
-                                Spacer()
-
-                                HStack(spacing: 4) {
-                                    Text("Required")
-                                        .font(.custom("PlusJakartaSans-SemiBold", size: 10))
-                                        .foregroundColor(BridgeColors.coral)
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 3)
-                                        .background(
-                                            Capsule().fill(BridgeColors.coral.opacity(0.16))
-                                        )
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .foregroundColor(BridgeColors.muted)
-                                }
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(13)
-                .background(
-                    RoundedRectangle(cornerRadius: 16)
-                        .fill(BridgeColors.panel)
-                )
-            }
-        }
-    }
-
-    var body: some View {
-        VStack(spacing: 12) {
-            // Header Bar
-            HStack(spacing: 10) {
-                BridgeLogoMark()
-
-                Text("bridge")
-                    .font(.custom("PlusJakartaSans-Medium", size: 21))
-                    .foregroundColor(BridgeColors.text)
-                    .kerning(-0.4)
-
-                Spacer()
-
-                // Status indicator
-                HStack(spacing: 6) {
-                    StatusDotView(isConnected: model.isConnected)
-
-                    Text(model.statusText)
-                        .font(.custom("DMMono-Regular", size: 11))
-                        .foregroundColor(model.isConnected ? BridgeColors.lime : BridgeColors.muted)
-                        .kerning(0.88)
-                }
-            }
-            .padding(.top, 4)
-            .fixedSize(horizontal: false, vertical: true)
-
-            // Update Notification Banner
-            if let updateVer = model.availableUpdateVersion {
-                HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Bridge update available")
-                            .font(.custom("PlusJakartaSans-SemiBold", size: 13.5))
-                            .foregroundColor(BridgeColors.text)
-                            .lineLimit(1)
-
-                        HStack(spacing: 4) {
-                            Text("Version \(updateVer) ·")
-                                .font(.custom("PlusJakartaSans-Regular", size: 11.5))
-                                .foregroundColor(BridgeColors.muted)
-
-                            Button(action: {
-                                model.openReleaseNotes()
-                            }) {
-                                Text("View release notes")
-                                    .font(.custom("PlusJakartaSans-Regular", size: 11.5))
-                                    .foregroundColor(BridgeColors.lime)
-                                    .underline()
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        .lineLimit(1)
-                    }
-
-                    Spacer(minLength: 4)
-
-                    Button(action: {
-                        model.openUpdateDownload()
-                    }) {
-                        Text("Update")
-                            .font(.custom("PlusJakartaSans-SemiBold", size: 12))
-                            .foregroundColor(BridgeColors.ink)
-                            .padding(.horizontal, 12)
-                            .frame(height: 28)
-                            .background(
-                                RoundedRectangle(cornerRadius: 14)
-                                    .fill(BridgeColors.lime)
-                            )
-                    }
-                    .buttonStyle(.plain)
-
-                    Button(action: {
-                        model.dismissUpdateForToday()
-                    }) {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundColor(BridgeColors.muted)
-                            .frame(width: 24, height: 24)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Dismiss for today")
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(
-                    RoundedRectangle(cornerRadius: 14)
-                        .fill(BridgeColors.panel)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14)
-                        .stroke(BridgeColors.lime.opacity(0.35), lineWidth: 1)
-                )
-            }
-
-            if isPairedOrConnected {
-                // Tab Switcher (Icon-only with tooltips): [Devices]  [Notifications]  [Transfer]  [Settings]
-                HStack(spacing: 6) {
-                    Button(action: {
-                        if model.selectedTab != .devices {
-                            model.selectedTab = .devices
-                        }
-                    }) {
-                        ZStack(alignment: .topTrailing) {
-                            PhosphorIconView(name: "device-mobile-bold", size: 16)
-
-                            if model.isConnected {
-                                Circle()
-                                    .fill(BridgeColors.lime)
-                                    .frame(width: 6, height: 6)
-                                    .offset(x: 7, y: -2)
-                            }
-                        }
-                        .foregroundColor(model.selectedTab == .devices ? BridgeColors.lime : BridgeColors.muted)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 32)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10)
-                                .fill(model.selectedTab == .devices ? BridgeColors.activeTab : Color.clear)
-                        )
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Devices")
-
-                    Button(action: {
-                        if model.selectedTab != .notifications {
-                            model.selectedTab = .notifications
-                        }
-                    }) {
-                        ZStack(alignment: .topTrailing) {
-                            PhosphorIconView(name: "bell-bold", size: 16)
-
-                            if !notifManager.activeNotifications.isEmpty {
-                                Text("\(notifManager.activeNotifications.count)")
-                                    .font(.custom("DMMono-Bold", size: 9))
-                                    .foregroundColor(BridgeColors.ink)
-                                    .padding(.horizontal, 4)
-                                    .frame(height: 13)
-                                    .background(
-                                        Capsule()
-                                            .fill(BridgeColors.lime)
-                                    )
-                                    .offset(x: 10, y: -6)
-                            }
-                        }
-                        .foregroundColor(model.selectedTab == .notifications ? BridgeColors.lime : BridgeColors.muted)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 32)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10)
-                                .fill(model.selectedTab == .notifications ? BridgeColors.activeTab : Color.clear)
-                        )
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help(notifManager.activeNotifications.isEmpty ? "Notifications" : "Notifications (\(notifManager.activeNotifications.count))")
-
-                    Button(action: {
-                        if model.selectedTab != .files {
-                            model.selectedTab = .files
-                        }
-                    }) {
-                        ZStack(alignment: .topTrailing) {
-                            PhosphorIconView(name: "paper-plane-tilt-bold", size: 16)
-
-                            if activeFileTransferCount > 0 {
-                                Text("\(activeFileTransferCount)")
-                                    .font(.custom("DMMono-Bold", size: 9))
-                                    .foregroundColor(BridgeColors.ink)
-                                    .padding(.horizontal, 4)
-                                    .frame(height: 13)
-                                    .background(
-                                        Capsule()
-                                            .fill(BridgeColors.lime)
-                                    )
-                                    .offset(x: 10, y: -6)
-                            }
-                        }
-                        .foregroundColor(model.selectedTab == .files ? BridgeColors.lime : BridgeColors.muted)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 32)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10)
-                                .fill(model.selectedTab == .files ? BridgeColors.activeTab : Color.clear)
-                        )
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help(activeFileTransferCount == 0 ? "Transfer" : "Transfer (\(activeFileTransferCount) active)")
-
-                    Button(action: {
-                        if model.selectedTab != .settings {
-                            model.selectedTab = .settings
-                        }
-                    }) {
-                        PhosphorIconView(name: "gear-six-bold", size: 16)
-                            .foregroundColor(model.selectedTab == .settings ? BridgeColors.lime : BridgeColors.muted)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 32)
-                            .background(
-                                RoundedRectangle(cornerRadius: 10)
-                                    .fill(model.selectedTab == .settings ? BridgeColors.activeTab : Color.clear)
-                            )
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Settings")
-                }
-                .padding(4)
-                .fixedSize(horizontal: false, vertical: true)
-                .background(
-                    RoundedRectangle(cornerRadius: 12)
-                        .fill(BridgeColors.bg)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12)
-                        .stroke(BridgeColors.line, lineWidth: 1)
-                )
-
-                // Tab 1: Devices
-                if model.selectedTab == .devices {
-                    if model.showUnpairConfirmation {
-                        // Unpair Confirmation Dialog
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack(spacing: 6) {
-                                Image(systemName: "exclamationmark.triangle.fill")
-                                    .font(.system(size: 13))
-                                    .foregroundColor(BridgeColors.coral)
-
-                                Text("Unpair \(model.deviceToUnpair?.name ?? model.connectedDevice ?? model.pairedDevice ?? "this phone")?")
-                                    .font(.custom("PlusJakartaSans-SemiBold", size: 13))
-                                    .foregroundColor(BridgeColors.text)
-                            }
-
-                            Text("This will remove the pairing between this phone and your Mac. You'll need to pair them again to reconnect.")
-                                .font(.custom("PlusJakartaSans-Regular", size: 11.5))
-                                .foregroundColor(BridgeColors.muted)
-                                .lineSpacing(2)
-
-                            HStack(spacing: 8) {
-                                Spacer()
-
-                                Button(action: {
-                                    model.showUnpairConfirmation = false
-                                    model.deviceToUnpair = nil
-                                }) {
-                                    Text("Cancel")
-                                        .font(.custom("PlusJakartaSans-Medium", size: 12))
-                                        .foregroundColor(BridgeColors.soft)
-                                        .padding(.horizontal, 12)
-                                        .frame(height: 28)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 8)
-                                                .stroke(BridgeColors.line2, lineWidth: 1)
-                                        )
-                                }
-                                .buttonStyle(.plain)
-
-                                Button(action: {
-                                    let devId = model.deviceToUnpair?.id
-                                    model.showUnpairConfirmation = false
-                                    model.unpair(deviceId: devId)
-                                }) {
-                                    Text("Unpair")
-                                        .font(.custom("PlusJakartaSans-SemiBold", size: 12))
-                                        .foregroundColor(BridgeColors.ink)
-                                        .padding(.horizontal, 14)
-                                        .frame(height: 28)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 8)
-                                                .fill(BridgeColors.coral)
-                                        )
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            .padding(.top, 4)
-                        }
-                        .padding(12)
-                        .background(
-                            RoundedRectangle(cornerRadius: 14)
-                                .fill(BridgeColors.panel)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14)
-                                .stroke(BridgeColors.coral.opacity(0.4), lineWidth: 1)
-                        )
-                    } else if model.showPairingSection {
-                        VStack(spacing: 10) {
-                            addAnotherPhoneButton
-                            pairingCardView(isAddingAnotherPhone: true)
-                        }
-                    } else {
-                        let hasManyDevices = model.connectedDevicesList.count > 1
-                        let screenHeight = NSScreen.main?.visibleFrame.height ?? 860
-                        let deviceScrollHeight = max(280, min(460, floor(screenHeight - 280)))
-
-                        VStack(spacing: 10) {
-                            if hasManyDevices {
-                                ScrollView(.vertical, showsIndicators: true) {
-                                    deviceCardsSection
-                                        .padding(.trailing, 2)
-                                }
-                                .frame(height: deviceScrollHeight)
-                            } else {
-                                deviceCardsSection
-                            }
-
-                            addAnotherPhoneButton
-                        }
-                    }
-                }
-
-                // Tab 1: Notifications
-                if model.selectedTab == .notifications {
-                    if !model.showPairingSection {
-                        if !notifManager.isSystemNotificationAllowed && notifManager.isEffectiveAndroidReceiveEnabled {
-                            Button(action: {
-                                notifManager.openNotificationSettings()
-                            }) {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "bell.badge.fill")
-                                        .font(.system(size: 13))
-                                        .foregroundColor(BridgeColors.coral)
-
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text("Mac Banners Disabled")
-                                            .font(.custom("PlusJakartaSans-Medium", size: 13))
-                                            .foregroundColor(BridgeColors.text)
-                                        Text("Allow Bridge in System Settings → Notifications to display mirrored notifications.")
-                                            .font(.custom("PlusJakartaSans-Regular", size: 11.5))
-                                            .foregroundColor(BridgeColors.muted)
-                                    }
-                                    Spacer()
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundColor(BridgeColors.muted)
-                                }
-                                .padding(10)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 10)
-                                        .fill(BridgeColors.coral.opacity(0.12))
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 10)
-                                        .stroke(BridgeColors.coral.opacity(0.35), lineWidth: 1)
-                                )
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
-
-                        if !axObserver.isAccessibilityTrusted && notifManager.isEffectiveMacForwardEnabled {
-                            Button(action: {
-                                axObserver.promptAccessibilityPermissions()
-                            }) {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "hand.raised.fill")
-                                        .font(.system(size: 13))
-                                        .foregroundColor(BridgeColors.coral)
-
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text("Mac Alert Forwarding Paused")
-                                            .font(.custom("PlusJakartaSans-Medium", size: 13))
-                                            .foregroundColor(BridgeColors.text)
-                                        Text("Grant Accessibility permission to forward Mac notifications to your phone.")
-                                            .font(.custom("PlusJakartaSans-Regular", size: 11.5))
-                                            .foregroundColor(BridgeColors.muted)
-                                    }
-                                    Spacer()
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundColor(BridgeColors.muted)
-                                }
-                                .padding(10)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 10)
-                                        .fill(BridgeColors.coral.opacity(0.12))
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 10)
-                                        .stroke(BridgeColors.coral.opacity(0.35), lineWidth: 1)
-                                )
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
-
-                        if notifManager.activeNotifications.isEmpty {
-                            VStack(spacing: 8) {
-                                Image(systemName: notifManager.isEffectiveAndroidReceiveEnabled ? "bell.slash" : "pause.circle.fill")
-                                    .font(.system(size: 24))
-                                    .foregroundColor(BridgeColors.muted.opacity(0.6))
-                                    .padding(.top, 4)
-
-                                Text(notifManager.isEffectiveAndroidReceiveEnabled ? "No new notifications" : "Notifications paused")
-                                    .font(.custom("PlusJakartaSans-Medium", size: 13))
-                                    .foregroundColor(BridgeColors.soft)
-
-                                Text(
-                                    notifManager.isEffectiveAndroidReceiveEnabled
-                                        ? "Notifications from your phone will appear here in real time."
-                                        : "Android notifications are turned off in Settings."
-                                )
-                                    .font(.custom("PlusJakartaSans-Regular", size: 11.5))
-                                    .foregroundColor(BridgeColors.muted)
-                                    .multilineTextAlignment(.center)
-                                    .padding(.horizontal, 16)
-                                    .padding(.bottom, 4)
-                            }
-                            .padding(.vertical, 24)
-                            .frame(maxWidth: .infinity)
-                            .background(
-                                RoundedRectangle(cornerRadius: 16)
-                                    .fill(BridgeColors.panel.opacity(0.6))
-                            )
-                        } else {
-                            VStack(spacing: 8) {
-                                HStack {
-                                    Text("MIRRORED NOTIFICATIONS")
-                                        .font(.custom("DMMono-Regular", size: 10.5))
-                                        .foregroundColor(BridgeColors.muted)
-                                        .kerning(1.0)
-
-                                    Spacer()
-
-                                    Button(action: {
-                                        notifManager.clearAll()
-                                    }) {
-                                        Text("Clear notifications")
-                                            .font(.custom("PlusJakartaSans-Medium", size: 11.5))
-                                            .foregroundColor(BridgeColors.coral)
-                                            .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                                .padding(.horizontal, 4)
-
-                                ViewThatFits(in: .vertical) {
-                                    notificationCardsList
-
-                                    ScrollView(.vertical, showsIndicators: true) {
-                                        notificationCardsList
-                                            .padding(.trailing, 2)
-                                    }
-                                    .frame(height: 280)
-                                }
-                                .frame(maxHeight: 280)
-                            }
-                        }
-                    }
-                }
-
-                // Tab 3: Files
-                if model.selectedTab == .files {
-                    VStack(alignment: .leading, spacing: 10) {
-                        // Target Device Selector Pill
-                        HStack(spacing: 8) {
-                            Text("SEND TO")
-                                .font(.custom("DMMono-Regular", size: 10))
-                                .foregroundColor(BridgeColors.muted)
-                                .kerning(0.9)
-
-                            if model.connectedDevicesList.isEmpty {
-                                HStack(spacing: 5) {
-                                    Circle()
-                                        .fill(BridgeColors.muted)
-                                        .frame(width: 6, height: 6)
-                                    Text(model.pairedDevice ?? "Offline")
-                                        .font(.custom("PlusJakartaSans-Medium", size: 11.5))
-                                        .foregroundColor(BridgeColors.muted)
-                                }
-                                .padding(.horizontal, 10)
-                                .frame(height: 24)
-                                .background(
-                                    Capsule()
-                                        .fill(BridgeColors.panel)
-                                )
-                            } else {
-                                ScrollView(.horizontal, showsIndicators: false) {
-                                    HStack(spacing: 6) {
-                                        ForEach(model.connectedDevicesList) { dev in
-                                            let isSelected = (model.selectedTargetDeviceId == dev.id) ||
-                                                (model.selectedTargetDeviceId == nil && model.connectedDevicesList.first?.id == dev.id)
-                                            Button(action: {
-                                                model.selectedTargetDeviceId = dev.id
-                                            }) {
-                                                HStack(spacing: 5) {
-                                                    Image(systemName: "iphone")
-                                                        .font(.system(size: 10.5, weight: .semibold))
-                                                    Text(dev.name)
-                                                        .font(.custom("PlusJakartaSans-SemiBold", size: 11.5))
-                                                        .lineLimit(1)
-                                                }
-                                                .foregroundColor(isSelected ? BridgeColors.ink : BridgeColors.soft)
-                                                .padding(.horizontal, 10)
-                                                .frame(height: 24)
-                                                .background(
-                                                    Capsule()
-                                                        .fill(isSelected ? BridgeColors.lime : BridgeColors.panel)
-                                                )
-                                                .overlay(
-                                                    Capsule()
-                                                        .stroke(isSelected ? Color.clear : BridgeColors.line2, lineWidth: 1)
-                                                )
-                                            }
-                                            .buttonStyle(.plain)
-                                        }
-                                    }
-                                }
-                            }
-
-                            Spacer(minLength: 0)
-                        }
-
-                        // Drag & Drop Zone / Browse Button
-                        Button(action: {
-                            if model.isConnected {
-                                model.selectFilesToSend()
-                            }
-                        }) {
-                            VStack(spacing: 6) {
-                                ZStack {
-                                    Circle()
-                                        .fill(model.isDropTargeted ? BridgeColors.lime.opacity(0.2) : BridgeColors.bg)
-                                        .frame(width: 36, height: 36)
-                                        .overlay(
-                                            Circle()
-                                                .stroke(model.isDropTargeted ? BridgeColors.lime : BridgeColors.line2, lineWidth: 1)
-                                        )
-
-                                    Image(systemName: "arrow.up.doc.fill")
-                                        .font(.system(size: 15, weight: .medium))
-                                        .foregroundColor(model.isConnected ? BridgeColors.lime : BridgeColors.muted)
-                                }
-
-                                Text(model.isDropTargeted ? "Drop to send to \(model.targetDeviceDisplayName)" : (model.isConnected ? "Drop files or folders here or click to browse" : "Connect your phone to transfer files"))
-                                    .font(.custom("PlusJakartaSans-SemiBold", size: 12.5))
-                                    .foregroundColor(model.isDropTargeted ? BridgeColors.lime : (model.isConnected ? BridgeColors.text : BridgeColors.muted))
-
-                                Text(model.isDropTargeted ? "Release to begin high-speed transfer" : "Direct local Wi-Fi / Hotspot stream · No size limit")
-                                    .font(.custom("PlusJakartaSans-Regular", size: 11))
-                                    .foregroundColor(model.isDropTargeted ? BridgeColors.soft : BridgeColors.muted)
-                            }
-                            .padding(.vertical, 16)
-                            .frame(maxWidth: .infinity)
-                            .background(
-                                RoundedRectangle(cornerRadius: 14)
-                                    .fill(model.isDropTargeted ? BridgeColors.lime.opacity(0.08) : BridgeColors.panel.opacity(0.75))
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 14)
-                                    .strokeBorder(
-                                        model.isDropTargeted ? BridgeColors.lime : BridgeColors.line2,
-                                        style: StrokeStyle(lineWidth: 1.2, dash: [5, 4])
-                                    )
-                            )
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(!model.isConnected)
-                        .onDrop(of: [.fileURL], isTargeted: $model.isDropTargeted) { providers in
-                            guard model.isConnected else { return false }
-                            var collectedURLs: [URL] = []
-                            let group = DispatchGroup()
-                            let lock = NSLock()
-
-                            for provider in providers {
-                                if provider.canLoadObject(ofClass: NSURL.self) {
-                                    group.enter()
-                                    _ = provider.loadObject(ofClass: NSURL.self) { object, _ in
-                                        defer { group.leave() }
-                                        if let url = object as? URL {
-                                            lock.lock()
-                                            collectedURLs.append(url)
-                                            lock.unlock()
-                                        }
-                                    }
-                                }
-                            }
-
-                            group.notify(queue: .main) {
-                                if !collectedURLs.isEmpty {
-                                    model.sendFiles(collectedURLs)
-                                }
-                            }
-                            return true
-                        }
-
-                        // Transfers List
-                        if !fileTransferManager.transfers.isEmpty {
-                            HStack {
-                                Text("TRANSFERS")
-                                    .font(.custom("DMMono-Regular", size: 10.5))
-                                    .foregroundColor(BridgeColors.muted)
-                                    .kerning(1.0)
-
-                                Spacer()
-
-                                if fileTransferManager.transfers.contains(where: { $0.status == .completed }) {
-                                    Button(action: {
-                                        fileTransferManager.clearCompletedTransfers()
-                                    }) {
-                                        Text("Clear completed")
-                                            .font(.custom("PlusJakartaSans-Medium", size: 11.5))
-                                            .foregroundColor(BridgeColors.coral)
-                                            .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                            .padding(.horizontal, 4)
-
-                            ViewThatFits(in: .vertical) {
-                                fileTransferCardsList
-
-                                ScrollView(.vertical, showsIndicators: true) {
-                                    fileTransferCardsList
-                                        .padding(.trailing, 2)
-                                }
-                                .frame(height: 220)
-                            }
-                            .frame(maxHeight: 220)
-                        }
-                    }
-                }
-
-                // Tab 4: Settings
-                if model.selectedTab == .settings {
-                    ViewThatFits(in: .vertical) {
-                        settingsSectionsView
-
-                        ScrollView(.vertical, showsIndicators: true) {
-                            settingsSectionsView
-                                .padding(.trailing, 2)
-                        }
-                        .frame(height: 440)
-                    }
-                    .frame(maxHeight: 440)
-                }
-            }
-
-            // Pairing Card when NOT paired/connected (Adding another phone renders inside the scrollable Devices tab)
-            if !isPairedOrConnected {
-                pairingCardView(isAddingAnotherPhone: false)
-            }
-
-            // Footer Bar
-            HStack {
-                MaskedIpToggleView(
-                    prefix: "",
-                    ip: model.localIp,
-                    suffix: ":\(String(model.port))",
-                    isRevealed: model.isLocalIpRevealed,
-                    fontName: "DMMono-Regular",
-                    onToggle: {
-                        model.isLocalIpRevealed.toggle()
-                    }
-                )
-
-                Spacer()
-
-                Button(action: {
-                    NSApp.terminate(nil)
-                }) {
-                    Text("Quit Bridge")
-                        .font(.custom("PlusJakartaSans-Regular", size: 12))
-                        .foregroundColor(BridgeColors.muted)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(.horizontal, 4)
-            .padding(.top, 2)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(20)
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(width: 380)
-        .background(
-            BridgeColors.bg
-                .padding(.top, -80)
-                .padding(.bottom, -40)
-                .ignoresSafeArea()
-        )
-        .onAppear {
-            axObserver.checkTrustNow()
-            model.refreshLaunchAtLoginStatus()
         }
     }
 }

@@ -171,6 +171,7 @@ class MainActivity : AppCompatActivity(), NetworkSyncClient.SyncListener, Clipbo
     private lateinit var switchPhoneVibrate: SwitchCompat
     private lateinit var switchAutoAcceptFiles: SwitchCompat
     private lateinit var switchCallsOnMac: SwitchCompat
+    private lateinit var switchClipboardSync: SwitchCompat
     private lateinit var tvCallsOnMacPermHint: TextView
     private lateinit var rowSaveLocation: LinearLayout
     private lateinit var tvSaveLocationPath: TextView
@@ -502,6 +503,7 @@ class MainActivity : AppCompatActivity(), NetworkSyncClient.SyncListener, Clipbo
         btnChangeSaveLocation = findViewById(R.id.btnChangeSaveLocation)
         switchAutoAcceptFiles = findViewById(R.id.switchAutoAcceptFiles)
         switchCallsOnMac = findViewById(R.id.switchCallsOnMac)
+        switchClipboardSync = findViewById(R.id.switchClipboardSync)
         tvCallsOnMacPermHint = findViewById(R.id.tvCallsOnMacPermHint)
         rowSettingNotifAccess = findViewById(R.id.rowSettingNotifAccess)
         tvSettingNotifAccessStatus = findViewById(R.id.tvSettingNotifAccessStatus)
@@ -520,6 +522,7 @@ class MainActivity : AppCompatActivity(), NetworkSyncClient.SyncListener, Clipbo
         styleBridgeSwitch(switchPhoneVibrate)
         styleBridgeSwitch(switchAutoAcceptFiles)
         styleBridgeSwitch(switchCallsOnMac)
+        styleBridgeSwitch(switchClipboardSync)
 
         // Screen B
         layoutScreenPairing = findViewById(R.id.layoutScreenPairing)
@@ -812,6 +815,13 @@ class MainActivity : AppCompatActivity(), NetworkSyncClient.SyncListener, Clipbo
         switchAutoAcceptFiles.setOnCheckedChangeListener { _, isChecked ->
             if (isUpdatingSettingsUi) return@setOnCheckedChangeListener
             BridgePrefs.setAutoAcceptFilesEnabled(this, isChecked, updateTimestamp = true)
+            BridgeNotificationManager.sendSettingsToMac(this)
+            updateSettingsUI()
+        }
+
+        switchClipboardSync.setOnCheckedChangeListener { _, isChecked ->
+            if (isUpdatingSettingsUi) return@setOnCheckedChangeListener
+            BridgePrefs.setClipboardSyncEnabled(this, isChecked, updateTimestamp = true)
             BridgeNotificationManager.sendSettingsToMac(this)
             updateSettingsUI()
         }
@@ -1236,6 +1246,7 @@ class MainActivity : AppCompatActivity(), NetworkSyncClient.SyncListener, Clipbo
             switchPhoneVibrate.isChecked = vibrateEnabled
             switchAutoAcceptFiles.isChecked = autoAcceptFiles
             switchCallsOnMac.isChecked = callsOnMacEnabled
+            switchClipboardSync.isChecked = BridgePrefs.isClipboardSyncEnabled(this)
 
             val hasNotifPerm = isNotificationServiceEnabled()
             tvCallsOnMacPermHint.visibility = if (callsOnMacEnabled && !hasNotifPerm) View.VISIBLE else View.GONE

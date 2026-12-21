@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.4.5] - 2026-12-21
+
+This release includes all the reliability and security fixes prepared for 1.4.2 (1.4.2 was never published on its own), plus a redesigned Mac app.
+
+### Changed
+- **New macOS look:** the menu bar app and Settings were rebuilt for macOS 26 Liquid Glass, using native SwiftUI controls (glass buttons, switches, pickers) with fallbacks back to macOS 13.
+  - The menu has three tabs (Phone, Alerts with a count, Files), round quick controls (Sound, Focus, Mirror, Ring), a full-artwork Now Playing card, and menu-style rows for Settings, Check for Updates, and Quit.
+  - Settings is a separate window laid out like System Settings: a searchable sidebar with Phones, General, Notifications, Clipboard, Files, Calls & Media, Phone Mirroring, and Privacy & Security, back/forward buttons, and grouped forms.
+  - Each phone is drawn with its real shape (aspect ratio, corner radius, camera cutout) and wallpaper colors, which the phone now sends to the Mac.
+  - Disconnect and Unpair use warning colors. Unpairing asks for confirmation.
+- **Up to two phones at once:** when two phones are connected, the menu shows a phone switcher, and pairing another phone with the code is refused until one is disconnected or unpaired.
+- Bridge can optionally show in the Dock (Settings → General).
+
 ### Fixed
 - **Phone → Mac clipboard silently stopping:** Android unbinds (and on Samsung/Xiaomi disables) an app's accessibility service when the app is force-stopped by Device care, MIUI cleaner, or a crash loop. Mac → phone kept working while phone → Mac copies were lost with no error. Bridge now restarts its connection from the notification listener, posts a one-time "Phone → Mac clipboard is off" notification with a direct link to re-enable it, and the in-app setup card checks that the service is actually running (not just toggled on).
 - **Re-copying the same text never synced:** Both sides de-duplicated against the last item *ever* received, so copying an OTP on the phone, copying something else on the Mac, then copying the OTP again was dropped. De-dupe now only skips the item both clipboards currently share.
@@ -16,6 +29,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A finishing connection attempt could close a newer, healthy socket after a quick Reconnect; clipboard items copied during a brief drop are now delivered on reconnect (within 2 minutes) instead of being lost.
 
 ### Added
+- **Clipboard Sync switch** on both apps (Mac: Settings → Clipboard, Android: Settings). Turning it off on either device turns it off on both and stops clipboard text and images in both directions.
 - **"Send clipboard to Mac" Quick Settings tile** that works without the Accessibility service (for people who keep it off for banking apps).
 - One-time **Xiaomi / Redmi / POCO setup guide** with direct links to Autostart and "Display pop-up windows while running in the background", both required on MIUI/HyperOS.
 
@@ -138,7 +152,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Initial public release of Bridge for Android and macOS.
 - Two-way local-network text clipboard synchronization, Bonjour (`_clipboardsync._tcp`) discovery, and 6-digit / QR pairing.
 
-[Unreleased]: https://github.com/badruddin-tasnim/bridge/compare/v1.4.1...HEAD
+[Unreleased]: https://github.com/badruddin-tasnim/bridge/compare/v1.4.5...HEAD
+[1.4.5]: https://github.com/badruddin-tasnim/bridge/compare/v1.4.1...v1.4.5
 [1.4.1]: https://github.com/badruddin-tasnim/bridge/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/badruddin-tasnim/bridge/compare/v1.3.5...v1.4.0
 [1.3.5]: https://github.com/badruddin-tasnim/bridge/compare/v1.3.2...v1.3.5

@@ -206,6 +206,7 @@ object ClipboardSyncManager {
 
     fun dispatchTextToMac(context: Context, text: String, source: String) {
         if (text.isEmpty()) return
+        if (!BridgePrefs.isClipboardSyncEnabled(context)) return
 
         val hash = ClipboardPayload.computeSHA256(text)
         Log.d(TAG, "[$source] dispatchTextToMac (${text.length} chars, hash: ${hash.take(8)})")
@@ -230,6 +231,7 @@ object ClipboardSyncManager {
     }
 
     private fun dispatchRawImageBytesToMac(context: Context, rawBytes: ByteArray, source: String) {
+        if (!BridgePrefs.isClipboardSyncEnabled(context)) return
         imageExecutor.execute {
             try {
                 val bitmap = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
