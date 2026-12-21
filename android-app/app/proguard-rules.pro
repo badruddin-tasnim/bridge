@@ -10,3 +10,11 @@
 -keepclassmembers class * extends android.app.Activity {
     public void *(android.view.View);
 }
+
+# Strip verbose/debug/info logging from release builds so notification titles, toast text and
+# other user content never reach logcat on end-user devices. Warnings/errors are kept.
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+}

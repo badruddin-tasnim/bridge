@@ -27,6 +27,38 @@ object BridgeNotificationManager {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val postedMacAlertIds = CopyOnWriteArraySet<Int>()
 
+    /** Defense-in-depth against a Mac flooding the phone with repeated alerts. */
+    internal class MacAlertThrottle(
+        private val duplicateWindowMs: Long = 10 * 60_000L,
+        private val maxPerMinute: Int = 10
+    ) {
+        private val lastSeenBySignature = LinkedHashMap<String, Long>()
+        private val recentPostTimes = ArrayDeque<Long>()
+
+        @Synchronized
+        fun shouldPost(app: String, title: String, text: String, nowMs: Long): Boolean {
+            val signature = "${app.trim().lowercase()}|${title.trim().lowercase()}|${text.trim().lowercase()}"
+            lastSeenBySignature.entries.removeAll { nowMs - it.value >= duplicateWindowMs }
+            if (lastSeenBySignature.containsKey(signature)) {
+                lastSeenBySignature[signature] = nowMs
+                return false
+            }
+            while (recentPostTimes.isNotEmpty() && nowMs - recentPostTimes.first() >= 60_000L) {
+                recentPostTimes.removeFirst()
+            }
+            if (recentPostTimes.size >= maxPerMinute) return false
+
+            lastSeenBySignature[signature] = nowMs
+            while (lastSeenBySignature.size > 200) {
+                lastSeenBySignature.remove(lastSeenBySignature.keys.first())
+            }
+            recentPostTimes.addLast(nowMs)
+            return true
+        }
+    }
+
+    private val macAlertThrottle = MacAlertThrottle()
+
     interface SettingsListener {
         fun onSettingsChanged()
     }
@@ -118,7 +150,7 @@ object BridgeNotificationManager {
         val client = ClipboardSyncManager.networkClient
         if (client != null) {
             client.sendRawJson(notif.toPostJsonString())
-            Log.d(TAG, "Forwarded notification to Mac: [${notif.app}] ${notif.title}")
+            Log.d(TAG, "Forwarded notification to Mac: [${notif.app}]")
         }
     }
 
@@ -175,7 +207,13 @@ object BridgeNotificationManager {
         val names = HashSet<String>()
         try {
             val pm = context.packageManager
-            val packages = pm.getInstalledApplications(0)
+            // Launcher apps only (visible via <queries> in the manifest) — no QUERY_ALL_PACKAGES needed.
+            val launcherIntent = android.content.Intent(android.content.Intent.ACTION_MAIN)
+                .addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+            @Suppress("DEPRECATION")
+            val packages = pm.queryIntentActivities(launcherIntent, 0)
+                .mapNotNull { it.activityInfo?.applicationInfo }
+                .distinctBy { it.packageName }
             for (app in packages) {
                 val label = pm.getApplicationLabel(app).toString().trim().lowercase()
                 if (label.isNotEmpty()) names.add(label)
@@ -305,6 +343,10 @@ object BridgeNotificationManager {
                             Log.d(TAG, "Dropping Mac alert for '${notif.app}': already installed on phone.")
                             return
                         }
+                        if (!macAlertThrottle.shouldPost(notif.app, notif.title, notif.text, System.currentTimeMillis())) {
+                            Log.d(TAG, "Dropping repeated/excess Mac alert.")
+                            return
+                        }
                         showMacAlertNotification(context, notif)
                     }
                 }
@@ -377,7 +419,7 @@ object BridgeNotificationManager {
             val nm = NotificationManagerCompat.from(context)
             nm.notify(notifId, builder.build())
             postedMacAlertIds.add(notifId)
-            Log.d(TAG, "Displayed Mac alert on phone: [${notif.app}] $displayTitle")
+            Log.d(TAG, "Displayed Mac alert on phone: [${notif.app}]")
         } catch (e: SecurityException) {
             Log.w(TAG, "POST_NOTIFICATIONS permission not granted: ${e.message}")
         }

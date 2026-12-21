@@ -509,7 +509,9 @@ class BridgeFileTransferManager: ObservableObject {
 
             DispatchQueue.main.async {
                 if let existing = self.transfers.first(where: { $0.id == id }) {
-                    // Resuming existing incoming transfer
+                    // Only resume a transfer the user already accepted; a repeated request must not
+                    // auto-accept something still waiting for confirmation, nor re-open a finished one.
+                    guard existing.direction == .incoming, Self.canResumeWithoutPrompt(existing.status) else { return }
                     self.acceptIncomingTransfer(existing)
                     return
                 }
@@ -532,7 +534,11 @@ class BridgeFileTransferManager: ObservableObject {
                 self.transfers.insert(item, at: 0)
                 self.onTransferListChanged?()
 
-                let shouldAutoAccept = self.autoAcceptIncomingFiles && !item.isExecutable
+                let shouldAutoAccept = Self.shouldAutoAccept(
+                    autoAcceptEnabled: self.autoAcceptIncomingFiles,
+                    isFolder: item.isFolder,
+                    isExecutable: item.isExecutable
+                )
                 NSLog("[BridgeFile] file_request for '%@', autoAccept=%d, isExec=%d -> shouldAutoAccept=%d", cleanName, self.autoAcceptIncomingFiles ? 1 : 0, item.isExecutable ? 1 : 0, shouldAutoAccept ? 1 : 0)
                 if shouldAutoAccept {
                     self.acceptIncomingTransfer(item)
@@ -584,6 +590,36 @@ class BridgeFileTransferManager: ObservableObject {
 
         default:
             break
+        }
+    }
+
+    /// Folders (archives that may contain apps/scripts) and executables always need a click (SECURITY.md).
+    static func shouldAutoAccept(autoAcceptEnabled: Bool, isFolder: Bool, isExecutable: Bool) -> Bool {
+        return autoAcceptEnabled && !isFolder && !isExecutable
+    }
+
+    static func canResumeWithoutPrompt(_ status: FileTransferStatus) -> Bool {
+        switch status {
+        case .transferring, .paused, .failed: return true
+        default: return false
+        }
+    }
+
+    /// Marks received files with com.apple.quarantine so Gatekeeper still checks apps/scripts that
+    /// arrive over Bridge, exactly like files downloaded by a browser or AirDrop.
+    static func applyQuarantine(to url: URL) {
+        let value = String(format: "0081;%08x;Bridge;", UInt32(Date().timeIntervalSince1970))
+        let apply: (URL) -> Void = { target in
+            _ = value.withCString { ptr in
+                setxattr(target.path, "com.apple.quarantine", ptr, strlen(ptr), 0, XATTR_NOFOLLOW)
+            }
+        }
+        apply(url)
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue,
+              let enumerator = FileManager.default.enumerator(at: url, includingPropertiesForKeys: nil) else { return }
+        for case let child as URL in enumerator {
+            apply(child)
         }
     }
 
@@ -877,6 +913,8 @@ class BridgeFileTransferManager: ObservableObject {
                     return
                 }
             }
+
+            Self.applyQuarantine(to: finalUrl)
 
             let completeDict: [String: Any] = [
                 "type": "file_complete",

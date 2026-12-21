@@ -21,6 +21,11 @@
   - Neither the 6-digit pairing code nor any static hash of it is ever transmitted before Diffie-Hellman key agreement, preventing offline brute-force recovery of the 6-digit code from recorded handshakes and providing **Perfect Forward Secrecy (PFS)**.
   - Public group elements are validated in $[2, p - 2]$ to reject small-subgroup and trivial-element attacks, and mutual transcript key-confirmation proofs (`auth` and `welcome`) are verified in constant time before any session data is accepted.
 
+### 1a. One-Time Pairing Code & Per-Device Keys
+- The 6-digit code is used **only for the first pairing**. Once that handshake succeeds, the Mac generates a random 128-bit device id and a 256-bit secret for that phone and sends them inside the encrypted session (`device_credential`). Every later reconnect runs the same SPEKE handshake with the 256-bit secret as the password, and the `hello` carries only the device id. The secret is never sent in the clear.
+- Keys live in `~/Library/Application Support/Bridge/device_keys.json` (POSIX `0600`) on the Mac and in the app's private storage on Android. Unpairing a phone revokes its key and rotates the 6-digit code. "Unpair all" revokes every key.
+- **Code-guess budget:** 10 wrong pairing-code proofs in total (persisted across restarts) switch code pairing off (`denied: pairing_locked`). Opening the Bridge menu on the Mac creates a fresh code and turns pairing back on. Phones that already have a key are not affected. An attacker on the LAN therefore gets at most 10 guesses out of 1,000,000 per code.
+
 ### 2. End-to-End AES-256-GCM Session Encryption (`TCP :8765`)
 - Upon completing the SPEKE handshake, Bridge derives independent 256-bit directional keys (`c2sKey` for Android $\to$ Mac and `s2cKey` for Mac $\to$ Android).
 - Every post-handshake message on `TCP :8765` (clipboard text, clipboard images, mirrored notifications, inline replies, settings sync, and file-transfer control headers) is encapsulated in an authenticated **AES-256-GCM** frame (`{"type":"enc","seq":<u64>,"d":"<base64(iv + ciphertext + tag)>"}`):
@@ -31,7 +36,7 @@
 ### 3. Local Network Boundary Enforcement
 - Bridge accepts connections **only from private/local network ranges** (RFC 1918: `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, link-local `169.254.0.0/16`, CGNAT `100.64.0.0/10`, loopback, and IPv6 `fe80:`/`fc`/`fd`).
 - Any connection attempt originating from a public WAN IP address is rejected.
-- Pairing codes on macOS are stored with POSIX `0600` permissions (`~/.bridge_pairing_code`).
+- Pairing codes on macOS are stored with POSIX `0600` permissions (`~/.bridge_pairing_code`), as are per-device keys.
 
 ### 4. Brute-Force & Denial-of-Service Defense
 - **Per-IP Exponential Lockout:** 5 failed handshake attempts from an IP within 60 seconds trigger a 60-second lockout, doubling exponentially on consecutive violations up to 960 seconds (`16x`).

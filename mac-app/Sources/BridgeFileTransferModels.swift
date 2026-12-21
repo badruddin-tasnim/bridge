@@ -155,7 +155,8 @@ class FileTransferItem: ObservableObject, Identifiable {
         "apk", "dex", "jar", "class",
         "exe", "bat", "cmd", "msi", "msp", "vbs", "wsf", "hta", "ps1", "com", "scr", "pif", "cpl", "gadget",
         "bin", "tool", "run", "elf", "py", "rb", "pl", "php", "js", "mjs",
-        "dylib", "so", "bundle", "kext", "prefpane", "qlgenerator", "mdimporter", "saver", "xpc"
+        "dylib", "so", "bundle", "kext", "prefpane", "qlgenerator", "mdimporter", "saver", "xpc",
+        "terminal", "fileloc", "shortcut", "appex", "osax", "plugin", "framework", "inputplugin"
     ]
 
     var isExecutable: Bool {

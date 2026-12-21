@@ -237,7 +237,7 @@ class ClipboardSyncAccessibilityService : AccessibilityService() {
                              text.contains("কপি"))
 
                     if (isToastFallback || isSystemClipboardOverlayEvent(eventPkg, cls, text, desc, viewId)) {
-                        Log.d(TAG, "Detected system clipboard overlay/toast/snackbar ($eventPkg): $text")
+                        Log.d(TAG, "Detected system clipboard overlay/toast/snackbar ($eventPkg)")
                         scheduleFocusReader(20L)
                     }
                 } catch (ignored: Exception) {}
@@ -832,7 +832,7 @@ class ClipboardSyncAccessibilityService : AccessibilityService() {
 
                     if (matchesCallNodeAction(actionType, text, desc, viewId)) {
                         if (clickNodeOrClickableParent(node)) {
-                            Log.i(TAG, "Clicked call accessibility node for '$actionType' (id=$viewId, text=$text, desc=$desc)")
+                            Log.i(TAG, "Clicked call accessibility node for '$actionType' (id=$viewId)")
                             return true
                         }
                     }

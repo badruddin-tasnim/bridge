@@ -24,7 +24,11 @@ data class ClipboardPayload(
     val timestamp: Long = System.currentTimeMillis(),
     val code: String? = null,
     val device: String? = null,
-    val name: String? = null
+    val name: String? = null,
+    /** Long-term device key id (hello only); the matching secret never goes on the wire. */
+    val deviceId: String? = null,
+    /** Capabilities advertised in hello, e.g. "device_keys". */
+    val caps: String? = null
 ) {
     fun toJsonString(): String {
         val json = JSONObject()
@@ -37,6 +41,8 @@ data class ClipboardPayload(
         code?.let { json.put("code", it) }
         device?.let { json.put("device", it) }
         name?.let { json.put("name", it) }
+        deviceId?.let { json.put("deviceId", it) }
+        caps?.let { json.put("caps", it) }
         return json.toString()
     }
 
@@ -53,7 +59,8 @@ data class ClipboardPayload(
                     timestamp = json.optLong("timestamp", System.currentTimeMillis()),
                     code = json.optString("code").ifEmpty { null },
                     device = json.optString("device").ifEmpty { null },
-                    name = json.optString("name").ifEmpty { null }
+                    name = json.optString("name").ifEmpty { null },
+                    deviceId = json.optString("deviceId").ifEmpty { null }
                 )
             } catch (e: Exception) {
                 null

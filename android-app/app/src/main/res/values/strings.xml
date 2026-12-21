@@ -1,7 +1,8 @@
 <resources>
     <string name="app_name">Bridge</string>
     <string name="accessibility_service_label">Bridge Auto-Sync</string>
-    <string name="accessibility_service_description">Automatically synchronizes copied text between your Android device and Mac seamlessly in real time.</string>
+    <string name="accessibility_service_description">Detects when you tap Copy so Bridge can send that clipboard item to your own Mac over local Wi-Fi, and lets your Mac control this phone during Phone Mirroring. Nothing is sent to the internet. Optional: you can turn this off and use the \"Send clipboard to Mac\" Quick Settings tile instead.</string>
+    <string name="tile_send_clipboard">Send clipboard to Mac</string>
 
     <!-- Dialog Strings -->
     <string name="dialog_unpair_title">Unpair this Mac?</string>

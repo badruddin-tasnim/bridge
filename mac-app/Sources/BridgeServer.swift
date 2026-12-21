@@ -2,6 +2,7 @@ import Foundation
 import AppKit
 import Network
 import CryptoKit
+import Security
 import SystemConfiguration
 
 /// Instant local Mac computer name lookup without triggering synchronous DNS/mDNS queries
@@ -288,6 +289,24 @@ func formatDisplayDeviceName(_ raw: String) -> String {
         return ([capitalizedFirst] + rest).joined(separator: " ")
     }
     return trimmed
+}
+
+/// Thread-safe "seen recently" set used to stop the same clipboard image from bouncing repeatedly.
+final class RecentHashWindow {
+    private let window: TimeInterval
+    private var seen: [String: TimeInterval] = [:]
+    private let lock = NSLock()
+
+    init(window: TimeInterval) { self.window = window }
+
+    /// Returns false if `hash` was already sent within the window (and refreshes nothing); true otherwise and records it.
+    func shouldSend(_ hash: String, now: TimeInterval) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        seen = seen.filter { now - $0.value < window }
+        if seen[hash] != nil { return false }
+        seen[hash] = now
+        return true
+    }
 }
 
 func computeSHA256(_ data: Data) -> String {
@@ -812,6 +831,91 @@ final class BridgeSessionCipher {
 
 // MARK: - Pairing Security Gate
 
+/// Per-phone long-term secrets issued after a phone pairs with the 6-digit code.
+///
+/// Before: every reconnect authenticated with the same permanent 6-digit code, so anyone on the same
+/// Wi-Fi could keep guessing it online (≈50 days on average at the rate limit) and then take full
+/// control (mirroring input, files, replies). Now the code is only used once to pair; reconnects use
+/// a random 256-bit key per phone that can be revoked individually.
+final class BridgeDeviceKeyStore {
+    struct Credential: Codable, Equatable {
+        let id: String
+        let secret: String
+        var name: String
+        let createdAt: TimeInterval
+    }
+
+    private let fileURL: URL
+    private let lock = NSLock()
+    private var credentials: [String: Credential] = [:]
+
+    static var defaultFileURL: URL {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
+        return support.appendingPathComponent("Bridge", isDirectory: true).appendingPathComponent("device_keys.json")
+    }
+
+    init(fileURL: URL = BridgeDeviceKeyStore.defaultFileURL) {
+        self.fileURL = fileURL
+        if let data = try? Data(contentsOf: fileURL),
+           let list = try? JSONDecoder().decode([Credential].self, from: data) {
+            credentials = Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0) })
+        }
+    }
+
+    static func isWellFormedId(_ id: String) -> Bool {
+        id.count == 32 && id.allSatisfy { $0.isHexDigit && !$0.isUppercase }
+    }
+
+    func secret(for id: String) -> String? {
+        guard Self.isWellFormedId(id) else { return nil }
+        lock.lock(); defer { lock.unlock() }
+        return credentials[id]?.secret
+    }
+
+    func issue(deviceName: String) -> Credential {
+        var idBytes = [UInt8](repeating: 0, count: 16)
+        var secretBytes = [UInt8](repeating: 0, count: 32)
+        _ = SecRandomCopyBytes(kSecRandomDefault, idBytes.count, &idBytes)
+        _ = SecRandomCopyBytes(kSecRandomDefault, secretBytes.count, &secretBytes)
+        let credential = Credential(
+            id: idBytes.map { String(format: "%02x", $0) }.joined(),
+            secret: secretBytes.map { String(format: "%02x", $0) }.joined(),
+            name: String(deviceName.prefix(64)),
+            createdAt: Date().timeIntervalSince1970
+        )
+        lock.lock()
+        credentials[credential.id] = credential
+        persistLocked()
+        lock.unlock()
+        return credential
+    }
+
+    func revoke(id: String) {
+        lock.lock(); defer { lock.unlock() }
+        if credentials.removeValue(forKey: id) != nil { persistLocked() }
+    }
+
+    func revokeAll() {
+        lock.lock(); defer { lock.unlock() }
+        credentials.removeAll()
+        persistLocked()
+    }
+
+    var count: Int {
+        lock.lock(); defer { lock.unlock() }
+        return credentials.count
+    }
+
+    private func persistLocked() {
+        let dir = fileURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        guard let data = try? JSONEncoder().encode(Array(credentials.values)) else { return }
+        FileManager.default.createFile(atPath: fileURL.path, contents: data, attributes: [.posixPermissions: 0o600])
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+    }
+}
+
 final class BridgeHandshakeGate {
     enum FailureReason: Equatable {
         case rateLimited
@@ -836,6 +940,32 @@ final class BridgeHandshakeGate {
     static let maxGlobalFailedAttempts = 10
     static let globalLockoutSeconds: TimeInterval = 30.0
     static let maxNonceHistory = 256
+    /// Total wrong pairing-code proofs allowed before code pairing is switched off until the user
+    /// opens the Bridge menu (which issues a fresh code). Caps a LAN attacker at ~10/1,000,000 per code.
+    static let maxCodePairingFailures = 10
+
+    private(set) var codePairingFailures = 0 {
+        didSet { if codePairingFailures != oldValue { onCodePairingFailuresChanged?(codePairingFailures) } }
+    }
+    var isCodePairingLocked: Bool { codePairingFailures >= Self.maxCodePairingFailures }
+    /// Persists the budget so restarting Bridge (or the Mac) doesn't hand an attacker fresh guesses.
+    var onCodePairingFailuresChanged: ((Int) -> Void)?
+
+    func restoreCodePairingFailures(_ count: Int) {
+        codePairingFailures = max(0, min(count, Self.maxCodePairingFailures))
+    }
+
+    /// Returns true when this failure just locked code pairing.
+    @discardableResult
+    func recordCodePairingFailure() -> Bool {
+        let wasLocked = isCodePairingLocked
+        codePairingFailures += 1
+        return !wasLocked && isCodePairingLocked
+    }
+
+    func resetCodePairingBudget() {
+        codePairingFailures = 0
+    }
 
     private var failedHelloTimestampsByIp = [String: [TimeInterval]]()
     private var ipLockoutUntil = [String: TimeInterval]()
@@ -1054,6 +1184,7 @@ final class BridgeHandshakeGate {
         globalLockoutUntil = 0
         usedHelloNonces.removeAll()
         usedHelloNonceOrder.removeAll()
+        codePairingFailures = 0
     }
 }
 
@@ -1065,7 +1196,16 @@ class BridgeServer {
         let deviceName: String
         let remoteIp: String
         let material: BridgeSpeke.SessionMaterial
+        /// nil = paired with the 6-digit code (a key will be issued); otherwise the device key id used.
+        let credentialId: String?
+        let supportsDeviceKeys: Bool
     }
+
+    let deviceKeyStore: BridgeDeviceKeyStore
+    static let codePairingFailuresKey = "BridgeCodePairingFailures"
+    private var connectionCredentialIds = [UUID: String]()
+    /// Called on the main queue when too many wrong codes switched code pairing off.
+    var onCodePairingLocked: (() -> Void)?
 
     let port: NWEndpoint.Port = 8765
     private var listener: NWListener?
@@ -1118,7 +1258,28 @@ class BridgeServer {
         clientStateLock.lock()
         _hasAuthenticatedClients = hasClients
         clientStateLock.unlock()
+        updateAppNapActivity(hasClients: hasClients)
     }
+
+    /// Bridge is a windowless menu-bar app, so macOS App Nap throttles its timers when the user is
+    /// idle. That stretched the 5 s heartbeat past the phone's 25 s read timeout and caused
+    /// "Read timed out" drops every few minutes. While a phone is connected we declare
+    /// user-initiated activity (App Nap off) but still allow idle system sleep.
+    private var appNapActivity: NSObjectProtocol?
+
+    private func updateAppNapActivity(hasClients: Bool) {
+        if hasClients, appNapActivity == nil {
+            appNapActivity = ProcessInfo.processInfo.beginActivity(
+                options: [.userInitiatedAllowingIdleSystemSleep],
+                reason: "Keeping the connection to your paired phone alive"
+            )
+        } else if !hasClients, let activity = appNapActivity {
+            ProcessInfo.processInfo.endActivity(activity)
+            appNapActivity = nil
+        }
+    }
+
+    var isAppNapSuppressedForTesting: Bool { appNapActivity != nil }
 
     // Brute-force & replay protection state (accessed on networkQueue)
     private let handshakeGate = BridgeHandshakeGate()
@@ -1146,7 +1307,12 @@ class BridgeServer {
     var onCallEvent: ((IncomingCallInfo) -> Void)?
     var onDeviceDisconnected: ((_ deviceId: UUID) -> Void)?
     
-    init() {
+    init(deviceKeyStore: BridgeDeviceKeyStore = BridgeDeviceKeyStore()) {
+        self.deviceKeyStore = deviceKeyStore
+        handshakeGate.restoreCodePairingFailures(UserDefaults.standard.integer(forKey: Self.codePairingFailuresKey))
+        handshakeGate.onCodePairingFailuresChanged = { count in
+            UserDefaults.standard.set(count, forKey: BridgeServer.codePairingFailuresKey)
+        }
         loadOrGeneratePairingCode()
         BridgeNotificationManager.shared.sendPayload = { [weak self] jsonString in
             self?.broadcastRawJson(jsonString)
@@ -1426,6 +1592,7 @@ class BridgeServer {
         connectionLastSeen.removeValue(forKey: id)
         connectionCreatedAt.removeValue(forKey: id)
         connectionRemoteIp.removeValue(forKey: id)
+        connectionCredentialIds.removeValue(forKey: id)
         if wasAuthenticated {
             PhoneMirrorManager.shared.handleDeviceDisconnected(deviceId: id)
             notifyUiStatus()
@@ -1506,9 +1673,37 @@ class BridgeServer {
                     return
                 }
 
+                // Choose the SPEKE password: a phone that already paired presents its device key id;
+                // only brand-new pairings use the 6-digit code (with a hard guess budget).
+                let requestedCredentialId = (outerJson["deviceId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let spekePassword: String
+                let credentialId: String?
+                if let requestedCredentialId, !requestedCredentialId.isEmpty {
+                    guard !self.handshakeGate.isRateLimited(ip: remoteIp, now: now) else {
+                        self.denyAndDisconnect(conn, id: id, reason: "rate_limited")
+                        return
+                    }
+                    guard let secret = self.deviceKeyStore.secret(for: requestedCredentialId) else {
+                        // Revoked or unknown key: tell the phone so it can fall back to the code.
+                        self.handshakeGate.recordFailedAttempt(for: remoteIp, now: now)
+                        self.denyAndDisconnect(conn, id: id, reason: "unknown_device")
+                        return
+                    }
+                    spekePassword = secret
+                    credentialId = requestedCredentialId
+                } else {
+                    if self.handshakeGate.isCodePairingLocked {
+                        NSLog("[BridgeSecurity] Code pairing is locked after too many wrong codes; open the Bridge menu to issue a new code")
+                        self.denyAndDisconnect(conn, id: id, reason: "pairing_locked")
+                        return
+                    }
+                    spekePassword = self.pairingCode
+                    credentialId = nil
+                }
+
                 let result = self.handshakeGate.evaluateHello(
                     jsonObject: outerJson,
-                    pairingCode: self.pairingCode,
+                    pairingCode: spekePassword,
                     remoteIp: remoteIp,
                     now: now
                 )
@@ -1529,7 +1724,10 @@ class BridgeServer {
                         clientNonce: clientNonce,
                         deviceName: sanitizedDevice.isEmpty ? "Android Device" : sanitizedDevice,
                         remoteIp: remoteIp,
-                        material: material
+                        material: material,
+                        credentialId: credentialId,
+                        supportsDeviceKeys: ((outerJson["caps"] as? String) ?? "")
+                            .split(separator: ",").contains { $0.trimmingCharacters(in: .whitespaces) == "device_keys" }
                     )
 
                     let challenge = ClipboardPayload(
@@ -1580,6 +1778,20 @@ class BridgeServer {
                     self.authenticatedConnections.insert(id)
                     self.syncHasAuthenticatedClientsLocked()
                     self.clientDeviceNames[id] = pending.deviceName
+                    var issuedCredential: BridgeDeviceKeyStore.Credential? = nil
+                    if let existingId = pending.credentialId {
+                        self.connectionCredentialIds[id] = existingId
+                    } else {
+                        // Paired with the code: hand this phone its own key so the code is never needed again.
+                        self.handshakeGate.resetCodePairingBudget()
+                        // Only phones that understand keys get one; an older app would ignore it and be
+                        // issued a fresh, unused key on every reconnect.
+                        if pending.supportsDeviceKeys {
+                            let credential = self.deviceKeyStore.issue(deviceName: pending.deviceName)
+                            self.connectionCredentialIds[id] = credential.id
+                            issuedCredential = credential
+                        }
+                    }
 
                     let macName = getMacDeviceName()
                     let welcome = ClipboardPayload(
@@ -1588,6 +1800,15 @@ class BridgeServer {
                         name: macName
                     )
                     self.sendPlaintext(payload: welcome, to: conn)
+
+                    if let credential = issuedCredential,
+                       let credentialData = try? JSONSerialization.data(withJSONObject: [
+                           "type": "device_credential",
+                           "deviceId": credential.id,
+                           "secret": credential.secret
+                       ]) {
+                        self.sendEncryptedData(credentialData, to: conn, id: id)
+                    }
 
                     if let settingsStr = BridgeNotificationManager.shared.buildSettingsSyncJson(),
                        let settingsData = settingsStr.data(using: .utf8) {
@@ -1606,6 +1827,11 @@ class BridgeServer {
                 } else {
                     let denyReason = (authResult.failureReason == .rateLimited) ? "rate_limited" : nil
                     NSLog("[BridgeSecurity] Invalid SPEKE client auth proof from %@", pending.remoteIp)
+                    if pending.credentialId == nil, authResult.failureReason == .invalidProof,
+                       self.handshakeGate.recordCodePairingFailure() {
+                        NSLog("[BridgeSecurity] %d wrong pairing codes: code pairing locked until the Bridge menu is opened", BridgeHandshakeGate.maxCodePairingFailures)
+                        DispatchQueue.main.async { [weak self] in self?.onCodePairingLocked?() }
+                    }
                     self.denyAndDisconnect(conn, id: id, reason: denyReason)
                 }
                 return
@@ -1731,6 +1957,9 @@ class BridgeServer {
 
         if type == "unpair" {
             let devName = self.clientDeviceNames[id]
+            if let credentialId = self.connectionCredentialIds[id] {
+                self.deviceKeyStore.revoke(id: credentialId)
+            }
             conn.cancel()
             self.removeConnection(id: id)
             let remainingCount = self.authenticatedConnections.count
@@ -1739,9 +1968,7 @@ class BridgeServer {
             }
             DispatchQueue.main.async { [weak self] in
                 guard let self = self else { return }
-                if remainingCount == 0 {
-                    self.generateNewPairingCode()
-                }
+                self.generateNewPairingCode()
                 self.onRemoteUnpair?(id, devName, remainingCount)
             }
             return
@@ -1756,6 +1983,7 @@ class BridgeServer {
             DispatchQueue.main.async { [weak self] in
                 guard let self = self else { return }
                 self.lastReceivedHash = verifiedHash
+                self.lastSentHash = "" // both clipboards now share this item; a later re-copy elsewhere must sync again
                 self.pasteboard.clearContents()
                 self.pasteboard.setString(text, forType: .string)
                 self.lastChangeCount = self.pasteboard.changeCount
@@ -1774,6 +2002,7 @@ class BridgeServer {
             DispatchQueue.main.async { [weak self] in
                 guard let self = self else { return }
                 self.lastReceivedHash = verifiedHash
+                self.lastSentHash = "" // both clipboards now share this item; a later re-copy elsewhere must sync again
                 self.pasteboard.clearContents()
                 self.pasteboard.writeObjects([image])
                 self.lastChangeCount = self.pasteboard.changeCount
@@ -1883,6 +2112,9 @@ class BridgeServer {
         networkQueue.async { [weak self] in
             guard let self = self else { return }
             let unpairPayload = ClipboardPayload(type: "unpair")
+            if let credentialId = self.connectionCredentialIds[id] {
+                self.deviceKeyStore.revoke(id: credentialId)
+            }
             if let conn = self.connections[id] {
                 self.sendEncrypted(payload: unpairPayload, to: conn, id: id)
                 self.networkQueue.asyncAfter(deadline: .now() + 0.1) {
@@ -1890,9 +2122,11 @@ class BridgeServer {
                     self.removeConnection(id: id)
                     if self.authenticatedConnections.isEmpty {
                         self.resetPairingSecurityState()
-                        DispatchQueue.main.async {
-                            self.generateNewPairingCode()
-                        }
+                    }
+                    // Other phones reconnect with their own keys, so always rotate the code: the
+                    // unpaired phone must not be able to re-pair with the code it already knows.
+                    DispatchQueue.main.async {
+                        self.generateNewPairingCode()
                     }
                 }
             }
@@ -2031,6 +2265,7 @@ class BridgeServer {
         let hash = computeSHA256(text)
         if hash == lastReceivedHash || hash == lastSentHash { return }
         lastSentHash = hash
+        lastReceivedHash = ""
         
         let payload = ClipboardPayload(
             type: "clip",
@@ -2043,6 +2278,8 @@ class BridgeServer {
         }
     }
 
+    private let recentImageHashes = RecentHashWindow(window: 120)
+
     private func dispatchImageToAndroid(_ image: NSImage) {
         guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
 
@@ -2052,7 +2289,11 @@ class BridgeServer {
 
             let hash = computeSHA256(encodedData)
             if hash == self.lastReceivedHash || hash == self.lastSentHash { return }
+            // Single-slot de-dupe let the same image be re-sent after every text copy, overwriting the
+            // text the user had just copied onto the phone. Remember recent images for a short window.
+            if !self.recentImageHashes.shouldSend(hash, now: Date().timeIntervalSince1970) { return }
             self.lastSentHash = hash
+            self.lastReceivedHash = ""
 
             let base64String = encodedData.base64EncodedString()
             let payload = ClipboardPayload(
@@ -2186,6 +2427,7 @@ class BridgeServer {
         pendingHandshakes.removeAll()
         sessionCiphers.removeAll()
         clientDeviceNames.removeAll()
+        connectionCredentialIds.removeAll()
         deviceTelemetry.removeAll()
         deviceMediaState.removeAll()
         connectionLastSeen.removeAll()
@@ -2206,11 +2448,27 @@ class BridgeServer {
             guard let self = self else { return }
             self.closeAllConnections()
             self.resetPairingSecurityState()
+            self.deviceKeyStore.revokeAll()
             DispatchQueue.main.async {
                 self.generateNewPairingCode()
             }
         }
     }
+
+    /// Called when the user opens the Bridge menu. If too many wrong codes locked code pairing,
+    /// issue a fresh code and allow pairing again (the user is physically at the Mac).
+    func unlockCodePairingIfNeeded() {
+        networkQueue.async { [weak self] in
+            guard let self, self.handshakeGate.isCodePairingLocked else { return }
+            self.handshakeGate.resetCodePairingBudget()
+            DispatchQueue.main.async {
+                self.generateNewPairingCode()
+                NSLog("[BridgeSecurity] Code pairing re-enabled with a fresh code after the user opened Bridge")
+            }
+        }
+    }
+
+    var handshakeGateForTesting: BridgeHandshakeGate { handshakeGate }
     
     func generateNewPairingCode() {
         let home = FileManager.default.homeDirectoryForCurrentUser
@@ -2218,5 +2476,9 @@ class BridgeServer {
         let newCode = generateSecureSixDigitCode()
         writeSecurePairingCodeFile(newCode, to: codeFile)
         self.pairingCode = newCode
+        onPairingCodeChanged?()
     }
+
+    /// Main queue: lets the menu refresh the displayed code/QR whenever it rotates.
+    var onPairingCodeChanged: (() -> Void)?
 }

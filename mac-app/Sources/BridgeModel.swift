@@ -247,6 +247,9 @@ class BridgeModel: ObservableObject {
             }
         }
 
+        server.onPairingCodeChanged = { [weak self] in
+            self?.refreshPairingCodeFromServer()
+        }
         server.onRemoteUnpair = { [weak self] deviceId, _, remainingCount in
             guard let self = self else { return }
             self.connectedDevicesList.removeAll { $0.id == deviceId }
@@ -751,6 +754,11 @@ class BridgeModel: ObservableObject {
         return NSImage(cgImage: cgImage, size: NSSize(width: scaledImage.extent.width, height: scaledImage.extent.height))
     }
     
+    /// Opening the menu proves the user is at the Mac: re-enable code pairing if it was locked.
+    func handleMenuOpened() {
+        server.unlockCodePairingIfNeeded()
+    }
+
     func copyPairingCode() {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(rawCode, forType: .string)

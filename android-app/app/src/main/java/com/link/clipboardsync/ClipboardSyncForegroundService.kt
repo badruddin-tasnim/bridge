@@ -30,6 +30,9 @@ class ClipboardSyncForegroundService : Service(), NetworkSyncClient.SyncListener
         private const val TAG = "ClipboardSyncFGService"
         private const val NOTIFICATION_ID = 101
         private const val CHANNEL_ID = "bridge_connection"
+        private const val CLIPBOARD_HEALTH_CHANNEL_ID = "bridge_clipboard_health"
+        private const val CLIPBOARD_HEALTH_NOTIFICATION_ID = 102
+        private const val CLIPBOARD_HEALTH_CHECK_MS = 30_000L
 
         @Volatile
         var isRunning = false
@@ -52,6 +55,57 @@ class ClipboardSyncForegroundService : Service(), NetworkSyncClient.SyncListener
     private lateinit var clipboardManager: ClipboardManager
     private var wifiLock: WifiManager.WifiLock? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var clipboardWarningShown = false
+    private val clipboardHealthCheck = object : Runnable {
+        override fun run() {
+            checkClipboardCaptureHealth()
+            mainHandler.postDelayed(this, CLIPBOARD_HEALTH_CHECK_MS)
+        }
+    }
+
+    /**
+     * Android silently unbinds (and on many OEMs disables) an app's accessibility service when the
+     * app is force-stopped — Samsung Device care, MIUI cleaner, crash loops. The connection then
+     * comes back via the notification listener, so Mac→phone keeps working while phone→Mac
+     * clipboard is dead with no visible error. Tell the user once per occurrence.
+     */
+    private fun checkClipboardCaptureHealth() {
+        val connected = ClipboardSyncManager.networkClient?.isConnected() == true
+        val captureRunning = ClipboardSyncAccessibilityService.isServiceRunning()
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (!BridgePrefs.isPaired(this) || captureRunning) {
+            if (clipboardWarningShown) {
+                nm.cancel(CLIPBOARD_HEALTH_NOTIFICATION_ID)
+                clipboardWarningShown = false
+            }
+            return
+        }
+        if (!connected || clipboardWarningShown) return
+        clipboardWarningShown = true
+        try {
+            val openSettings = PendingIntent.getActivity(
+                this, 21,
+                Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            val text = "Android turned off Bridge's Background Clipboard Service, so copies on this phone " +
+                "won't reach your Mac. Tap to turn it back on (Installed apps → Bridge). " +
+                "Or use the \"Send clipboard to Mac\" Quick Settings tile."
+            val notification = NotificationCompat.Builder(this, CLIPBOARD_HEALTH_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle("Phone → Mac clipboard is off")
+                .setContentText("Tap to turn Background Clipboard Service back on")
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .setContentIntent(openSettings)
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(true)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .build()
+            nm.notify(CLIPBOARD_HEALTH_NOTIFICATION_ID, notification)
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not post clipboard health notification: ${e.message}")
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -79,6 +133,9 @@ class ClipboardSyncForegroundService : Service(), NetworkSyncClient.SyncListener
         DeviceStatusMonitor.register(this)
         BridgeNotificationManager.init(this)
         UpdateChecker.startPeriodicChecks(this)
+        mainHandler.postDelayed(clipboardHealthCheck, CLIPBOARD_HEALTH_CHECK_MS)
+        mainHandler.postDelayed(startupStatusRefresh, 1_500L)
+        mainHandler.postDelayed(startupStatusRefresh, 5_000L)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
@@ -118,6 +175,12 @@ class ClipboardSyncForegroundService : Service(), NetworkSyncClient.SyncListener
             }
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.createNotificationChannel(channel)
+            nm.createNotificationChannel(
+                NotificationChannel(CLIPBOARD_HEALTH_CHANNEL_ID, "Clipboard sync status", NotificationManager.IMPORTANCE_LOW).apply {
+                    description = "Warns when Android has turned off phone → Mac clipboard capture"
+                    setShowBadge(false)
+                }
+            )
         }
     }
 
@@ -138,18 +201,28 @@ class ClipboardSyncForegroundService : Service(), NetworkSyncClient.SyncListener
     }
 
     override fun onConnectionStatusChanged(isConnected: Boolean, host: String?) {
-        mainHandler.post {
-            val name = BridgePrefs.macName(this) ?: "Mac"
-            val isActivelyConnecting = ClipboardSyncManager.networkClient?.isActivelyConnecting() == true
-            updateNotification(
-                when {
-                    !BridgePrefs.isPaired(this) && !isConnected -> initialStatus()
-                    isConnected -> "Connected with $name"
-                    isActivelyConnecting -> "Reconnecting to $name…"
-                    else -> "Disconnected from $name"
-                }
-            )
+        mainHandler.post { updateNotification(statusTextFor(isConnected)) }
+    }
+
+    private fun statusTextFor(isConnected: Boolean): String {
+        val name = BridgePrefs.macName(this) ?: "Mac"
+        val client = ClipboardSyncManager.networkClient
+        return when {
+            !BridgePrefs.isPaired(this) && !isConnected -> initialStatus()
+            isConnected -> "Connected with $name"
+            client?.isReconnectPaused() == true -> "$name not reachable · tap to reconnect"
+            client?.isActivelyConnecting() == true -> "Reconnecting to $name…"
+            else -> "Disconnected from $name"
         }
+    }
+
+    /**
+     * startForeground() posts its notification asynchronously through the system, so a very fast
+     * connect (tens of ms after an app update/restart) could be overwritten by the initial
+     * "Connecting…" text, which then stuck until the next state change. Re-assert the real state.
+     */
+    private val startupStatusRefresh = Runnable {
+        updateNotification(statusTextFor(ClipboardSyncManager.networkClient?.isConnected() == true))
     }
 
     override fun onPairingResult(accepted: Boolean, macName: String?) {
@@ -171,7 +244,7 @@ class ClipboardSyncForegroundService : Service(), NetworkSyncClient.SyncListener
     }
 
     override fun onConnectionFailed(consecutiveFailures: Int) {
-        if (consecutiveFailures >= 2) {
+        if (consecutiveFailures >= 2 && ClipboardSyncManager.networkClient?.isReconnectPaused() != true) {
             mainHandler.post {
                 updateNotification("Cannot reach Mac: check that both are on same Wi-Fi")
             }
@@ -192,6 +265,7 @@ class ClipboardSyncForegroundService : Service(), NetworkSyncClient.SyncListener
                 mainHandler.post {
                     try {
                         ClipboardSyncManager.lastReceivedHash = hash
+                        ClipboardSyncManager.lastSentHash = ""
                         ClipboardSyncManager.lastInternalMutationAtMs = System.currentTimeMillis()
                         ClipboardSyncManager.isInternalMutation = false
                         clipboardManager.setPrimaryClip(ClipData.newPlainText("Bridge", text))
@@ -215,6 +289,10 @@ class ClipboardSyncForegroundService : Service(), NetworkSyncClient.SyncListener
                     if (hash == ClipboardSyncManager.lastSentHash || hash == ClipboardSyncManager.lastReceivedHash) {
                         return
                     }
+                    if (ClipboardSyncManager.isRecentlyReceivedImage(hash)) {
+                        Log.d(TAG, "Ignoring repeated Mac image (${hash.take(8)}) so it doesn't overwrite newer clipboard text")
+                        return
+                    }
 
                     val mime = payload.mime ?: "image/jpeg"
                     val imageUri = ClipboardImageProvider.saveImageAndGetUri(this, bytes, mime) ?: return
@@ -222,6 +300,7 @@ class ClipboardSyncForegroundService : Service(), NetworkSyncClient.SyncListener
                     mainHandler.post {
                         try {
                             ClipboardSyncManager.lastReceivedHash = hash
+                            ClipboardSyncManager.lastSentHash = ""
                             ClipboardSyncManager.lastRawImageHash = hash
                             ClipboardSyncManager.lastInternalMutationAtMs = System.currentTimeMillis()
                             ClipboardSyncManager.isInternalMutation = false
@@ -248,6 +327,8 @@ class ClipboardSyncForegroundService : Service(), NetworkSyncClient.SyncListener
     override fun onDestroy() {
         super.onDestroy()
         isRunning = false
+        mainHandler.removeCallbacks(clipboardHealthCheck)
+        mainHandler.removeCallbacks(startupStatusRefresh)
         try { wifiLock?.release() } catch (ignored: Exception) {}
         PhoneControlManager.stopRinging(this)
         DeviceStatusMonitor.unregister(this)

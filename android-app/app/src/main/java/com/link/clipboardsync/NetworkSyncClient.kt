@@ -1,6 +1,8 @@
 package com.link.clipboardsync
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
@@ -310,13 +312,29 @@ class NetworkSyncClient(private val context: Context) {
             return selectPreferredHostString(addresses.map { it.hostAddress })
         }
 
+        /** After this many consecutive failures the client stops actively retrying (~7 min of backoff). */
+        const val MAX_ACTIVE_RECONNECT_ATTEMPTS = 12
+
+        /** While paused, probe the last known Mac this often (instead of every few seconds forever). */
+        const val IDLE_PROBE_INTERVAL_MS = 5 * 60_000L
+
+        /** Clipboard items copied while briefly offline are delivered on reconnect if younger than this. */
+        const val PENDING_CLIPBOARD_MAX_AGE_MS = 2 * 60_000L
+
         fun computeReconnectDelayMs(failedAttempts: Int): Long {
             return when {
-                failedAttempts <= 1 -> 1500L
-                failedAttempts == 2 -> 3000L
-                else -> 5000L
+                failedAttempts <= 1 -> 1_500L
+                failedAttempts == 2 -> 3_000L
+                failedAttempts == 3 -> 5_000L
+                failedAttempts == 4 -> 10_000L
+                failedAttempts == 5 -> 20_000L
+                failedAttempts == 6 -> 30_000L
+                else -> 60_000L
             }
         }
+
+        fun shouldPauseReconnect(failedAttempts: Int): Boolean =
+            failedAttempts >= MAX_ACTIVE_RECONNECT_ATTEMPTS
     }
 
     interface SyncListener {
@@ -352,7 +370,10 @@ class NetworkSyncClient(private val context: Context) {
         private set
     @Volatile var latestMacMediaStatus: MacMediaStatus? = null
         private set
-    private var failedAttempts: Int = 0
+    @Volatile private var failedAttempts: Int = 0
+    @Volatile private var reconnectPaused = false
+    @Volatile private var pendingClipboard: Pair<ClipboardPayload, Long>? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     // mDNS Discovery
     private val discoveryExecutor = Executors.newSingleThreadExecutor()
@@ -366,7 +387,65 @@ class NetworkSyncClient(private val context: Context) {
     @Volatile private var isDiscovering = false
 
     fun isConnected(): Boolean = authenticated && sessionCipher != null && socket?.isClosed == false
-    fun isActivelyConnecting(): Boolean = isRunning.get()
+    fun isActivelyConnecting(): Boolean = isRunning.get() && !reconnectPaused
+    fun isReconnectPaused(): Boolean = isRunning.get() && reconnectPaused
+
+    /**
+     * Retry right away (user opened the app, tapped the notification, or the network changed).
+     * Cheap no-op when already connected or not running.
+     */
+    fun nudgeReconnect(reason: String) {
+        if (!isRunning.get() || isConnected()) return
+        log("Reconnect nudged ($reason).")
+        failedAttempts = 0
+        reconnectPaused = false
+        wakeReconnectWait()
+    }
+
+    private fun registerNetworkCallback() {
+        if (networkCallback != null) return
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                nudgeReconnect("network available")
+            }
+        }
+        try {
+            cm.registerDefaultNetworkCallback(cb)
+            networkCallback = cb
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not register network callback: ${e.message}")
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        try {
+            (context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager)?.unregisterNetworkCallback(cb)
+        } catch (_: Exception) {}
+    }
+
+    /**
+     * Blocks the connect loop after too many consecutive failures instead of hammering the
+     * network forever. Returns false if the loop should exit.
+     */
+    private fun idleUntilWokenOrProbe(): Boolean {
+        reconnectPaused = true
+        stopDiscovery()
+        log("Mac unreachable after $failedAttempts attempts; pausing active reconnects.")
+        notifyConnectionStatusChanged(false, currentHost)
+        val notInterrupted = waitWithWakeup(IDLE_PROBE_INTERVAL_MS)
+        val wasNudged = !reconnectPaused
+        reconnectPaused = false
+        if (!notInterrupted || !isRunning.get()) return false
+        if (!wasNudged) {
+            // Timed probe: allow a few quick attempts (enough for Bonjour to resolve), then pause again.
+            failedAttempts = MAX_ACTIVE_RECONNECT_ATTEMPTS - 3
+        }
+        notifyConnectionStatusChanged(false, currentHost)
+        return true
+    }
     fun getCurrentHost(): String? = currentHost
 
     fun addListener(l: SyncListener) {
@@ -399,7 +478,9 @@ class NetworkSyncClient(private val context: Context) {
         currentPort = if (port in 1024..65535) port else DEFAULT_PORT
         currentHost = if (!host.isNullOrBlank() && isPrivateLocalAddress(host)) host.trim() else null
         failedAttempts = 0
+        reconnectPaused = false
         isRunning.set(true)
+        registerNetworkCallback()
         disconnectSocket()
 
         if (currentHost.isNullOrBlank()) {
@@ -414,6 +495,8 @@ class NetworkSyncClient(private val context: Context) {
     fun stop() {
         isRunning.set(false)
         pairCode = null
+        pendingClipboard = null
+        unregisterNetworkCallback()
         stopDiscovery()
         stopHeartbeat()
         disconnectSocket()
@@ -443,6 +526,8 @@ class NetworkSyncClient(private val context: Context) {
 
     private fun stopWithSignal(signalType: String, clearPairingCode: Boolean, hostOnNotify: String?) {
         isRunning.set(false)
+        pendingClipboard = null
+        unregisterNetworkCallback()
         if (clearPairingCode) {
             pairCode = null
         }
@@ -474,6 +559,7 @@ class NetworkSyncClient(private val context: Context) {
 
     fun sendPayload(payload: ClipboardPayload) {
         sendExecutor.execute {
+            val isClipboard = payload.type == "clip" || payload.type == "image"
             try {
                 // Wait up to 3 seconds if the socket is still connecting / handshaking
                 var attempts = 0
@@ -488,14 +574,43 @@ class NetworkSyncClient(private val context: Context) {
 
                 if (isConnected()) {
                     writeEncrypted(payload)
+                    if (isClipboard) pendingClipboard = null
                     log("Dispatched to Mac: ${payload.hash.take(8)}")
                 } else {
-                    log("Send skipped: not connected to Mac")
+                    log("Send deferred: not connected to Mac")
+                    if (isClipboard) deferClipboard(payload)
                 }
             } catch (e: Exception) {
                 log("Error sending payload: ${e.message}")
+                if (isClipboard) deferClipboard(payload)
             }
         }
+    }
+
+    /**
+     * Keeps the most recent unsent clipboard item so a copy made during a brief drop
+     * (Wi-Fi roam, Doze, Mac waking) reaches the Mac once the link is back, and clears the
+     * sender's de-dupe hash so copying the same text again is not silently ignored.
+     */
+    private fun deferClipboard(payload: ClipboardPayload) {
+        pendingClipboard = payload to SystemClock.elapsedRealtime()
+        if (ClipboardSyncManager.lastSentHash == payload.hash) {
+            ClipboardSyncManager.lastSentHash = ""
+        }
+        nudgeReconnect("clipboard waiting to send")
+    }
+
+    private fun flushPendingClipboard() {
+        val (payload, queuedAt) = pendingClipboard ?: return
+        pendingClipboard = null
+        if (SystemClock.elapsedRealtime() - queuedAt > PENDING_CLIPBOARD_MAX_AGE_MS) {
+            log("Dropped stale pending clipboard item.")
+            return
+        }
+        if (payload.hash == ClipboardSyncManager.lastReceivedHash) return
+        ClipboardSyncManager.lastSentHash = payload.hash
+        ClipboardSyncManager.lastReceivedHash = ""
+        sendPayload(payload)
     }
 
     fun sendRawJson(jsonString: String) {
@@ -597,6 +712,10 @@ class NetworkSyncClient(private val context: Context) {
         val t = Thread({
             var discoveryWaitCount = 0
             while (isRunning.get()) {
+                if (shouldPauseReconnect(failedAttempts)) {
+                    if (!idleUntilWokenOrProbe()) break
+                    if (currentHost.isNullOrBlank() && !isDiscovering) startDiscovery()
+                }
                 val host = currentHost
                 if (host.isNullOrBlank() || !isPrivateLocalAddress(host)) {
                     if (!host.isNullOrBlank()) {
@@ -614,10 +733,12 @@ class NetworkSyncClient(private val context: Context) {
                 }
                 discoveryWaitCount = 0
                 var rateLimitedThisAttempt = false
+                var attemptSocket: Socket? = null
 
                 try {
                     log("Connecting to Mac at $host:$currentPort...")
                     val s = Socket()
+                    attemptSocket = s
                     s.connect(InetSocketAddress(host, currentPort), 5000)
                     s.tcpNoDelay = true
                     s.keepAlive = true
@@ -634,9 +755,13 @@ class NetworkSyncClient(private val context: Context) {
                     }
 
                     val activeCode = (pairCode ?: "").replace(" ", "").trim()
+                    // After the first pairing the Mac gives this phone its own 256-bit key; the 6-digit
+                    // code is then only a fallback (e.g. older Mac app, or key revoked).
+                    val credential = BridgePrefs.deviceCredential(context)
+                    val spekePassword = credential?.second ?: activeCode
                     val clientNonce = generateSecureNonce()
                     val clientKeyPair = BridgeSpeke.generateKeyPair(
-                        pairingCode = activeCode,
+                        pairingCode = spekePassword,
                         clientNonce = clientNonce
                     )
                     var pendingMaterial: BridgeSpeke.SessionMaterial? = null
@@ -647,7 +772,9 @@ class NetworkSyncClient(private val context: Context) {
                             type = "hello",
                             text = clientNonce,
                             data = clientKeyPair.publicHex,
-                            device = "${Build.MANUFACTURER} ${Build.MODEL}"
+                            device = "${Build.MANUFACTURER} ${Build.MODEL}",
+                            deviceId = credential?.first,
+                            caps = "device_keys"
                         )
                     )
 
@@ -678,7 +805,7 @@ class NetworkSyncClient(private val context: Context) {
 
                                         val material = BridgeSpeke.deriveSessionMaterial(
                                             sharedSecretHex = sharedSecretHex,
-                                            pairingCode = activeCode,
+                                            pairingCode = spekePassword,
                                             clientNonce = clientNonce,
                                             serverNonce = serverNonce,
                                             clientPublicHex = clientKeyPair.publicHex,
@@ -716,6 +843,7 @@ class NetworkSyncClient(private val context: Context) {
                                         notifyPairingResult(true, macName)
                                         notifyConnectionStatusChanged(true, host)
                                         startHeartbeat()
+                                        flushPendingClipboard()
                                         DeviceStatusMonitor.sendCurrentStatus(context, force = true)
                                         PhoneMediaManager.sendCurrentStatus(context, forceArtwork = true)
                                         BridgeNotificationListenerService.instance?.syncActiveNotifications()
@@ -724,6 +852,25 @@ class NetworkSyncClient(private val context: Context) {
                                         if (payload.text.equals("rate_limited", ignoreCase = true)) {
                                             log("Mac temporarily rate-limited handshake; backing off before retry.")
                                             rateLimitedThisAttempt = true
+                                            break
+                                        }
+                                        if (credential != null &&
+                                            (payload.text.equals("unknown_device", ignoreCase = true) || payload.text.isBlank())
+                                        ) {
+                                            // Key revoked/unknown (or an older Mac that doesn't know keys):
+                                            // drop it and retry right away with the pairing code.
+                                            log("Mac doesn't recognise this phone's device key; falling back to pairing code.")
+                                            BridgePrefs.clearDeviceCredential(context)
+                                            break
+                                        }
+                                        if (payload.text.equals("pairing_locked", ignoreCase = true)) {
+                                            log("Mac paused code pairing after too many wrong codes.")
+                                            if (BridgePrefs.isPaired(context)) {
+                                                rateLimitedThisAttempt = true
+                                                break
+                                            }
+                                            isRunning.set(false)
+                                            notifyPairingResult(false, null)
                                             break
                                         }
                                         log("Mac rejected the pairing code.")
@@ -750,6 +897,12 @@ class NetworkSyncClient(private val context: Context) {
                                     notifyNotificationPayloadReceived(decryptedJsonString)
                                 } else if (innerType != null && innerType.startsWith("file_") && innerObj != null) {
                                     BridgeFileTransferManager.handleControlMessage(context, innerObj, host)
+                                } else if (innerType == "device_credential" && innerObj != null) {
+                                    val keyId = innerObj.optString("deviceId")
+                                    val keySecret = innerObj.optString("secret")
+                                    if (BridgePrefs.saveDeviceCredential(context, keyId, keySecret)) {
+                                        log("Received per-device key from Mac; future reconnects no longer use the pairing code.")
+                                    }
                                 } else if (innerType == "device_control" && innerObj != null) {
                                     PhoneControlManager.handleControlCommand(context, innerObj)
                                 } else if (innerType == "media_action" && innerObj != null) {
@@ -828,10 +981,17 @@ class NetworkSyncClient(private val context: Context) {
                         notifyConnectionFailed(failedAttempts)
                     }
                 } finally {
-                    PhoneMirrorController.stopMirroring(context, reason = "connection_dropped", notifyMac = false)
-                    stopHeartbeat()
-                    disconnectSocket()
-                    notifyConnectionStatusChanged(false, if (BridgePrefs.isPaired(context)) host else null)
+                    // Only tear down state that belongs to THIS attempt: a newer attempt started by
+                    // start()/reconnect may already own the socket, and closing it would drop a good link.
+                    val ownerSocket = socket
+                    if (ownerSocket == null || ownerSocket === attemptSocket) {
+                        PhoneMirrorController.stopMirroring(context, reason = "connection_dropped", notifyMac = false)
+                        stopHeartbeat()
+                        disconnectSocket()
+                        notifyConnectionStatusChanged(false, if (BridgePrefs.isPaired(context)) host else null)
+                    } else {
+                        try { attemptSocket?.close() } catch (_: Exception) {}
+                    }
                 }
 
                 if (isRunning.get()) {

@@ -6,6 +6,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+- **Phone → Mac clipboard silently stopping:** Android unbinds (and on Samsung/Xiaomi disables) an app's accessibility service when the app is force-stopped by Device care, MIUI cleaner, or a crash loop. Mac → phone kept working while phone → Mac copies were lost with no error. Bridge now restarts its connection from the notification listener, posts a one-time "Phone → Mac clipboard is off" notification with a direct link to re-enable it, and the in-app setup card checks that the service is actually running (not just toggled on).
+- **Re-copying the same text never synced:** Both sides de-duplicated against the last item *ever* received, so copying an OTP on the phone, copying something else on the Mac, then copying the OTP again was dropped. De-dupe now only skips the item both clipboards currently share.
+- **Old Mac image overwriting freshly copied text on the phone:** the same screenshot was re-sent after almost every text copy; recently synced images are now remembered for 2 minutes on both sides.
+- **Spam "Featured · Photos will appear here when they are featured" notifications:** the Mac scanned the whole Notification Center window, including the widgets panel. It now only reads elements macOS tags as real banners/alerts (`AXNotificationCenterBanner` / `AXNotificationCenterAlert`), de-dupes by time window instead of an unordered set, and Android additionally drops repeats and caps Mac alerts at 10/minute.
+- **Endless reconnect attempts:** the phone retried every 5 s forever (≈1,400 attempts in 2 hours with the Mac off). Backoff now grows 1.5 s → 60 s, pauses after 12 failures (~7 min) with "Mac not reachable · tap to reconnect", probes every 5 min, and resumes instantly on Wi-Fi change, opening the app, or a new copy.
+- **"Read timed out" drops every few minutes:** macOS App Nap throttled the menu-bar app's 5 s heartbeat past the phone's 25 s timeout. Bridge now holds a user-initiated activity (App Nap off, idle sleep still allowed) only while a phone is connected.
+- A finishing connection attempt could close a newer, healthy socket after a quick Reconnect; clipboard items copied during a brief drop are now delivered on reconnect (within 2 minutes) instead of being lost.
+
+### Added
+- **"Send clipboard to Mac" Quick Settings tile** that works without the Accessibility service (for people who keep it off for banking apps).
+- One-time **Xiaomi / Redmi / POCO setup guide** with direct links to Autostart and "Display pop-up windows while running in the background", both required on MIUI/HyperOS.
+
+### Security
+- **The 6-digit pairing code no longer works as a permanent password.** Before, every reconnect used the same code, so anyone on the same Wi-Fi could keep guessing it (the rate limit still allowed about one guess every 6 seconds, forever) and then fully control the phone. Now:
+  - After a phone pairs with the code, the Mac issues it a random 256-bit per-device key over the encrypted channel, and all reconnects use that key. Keys are stored in `~/Library/Application Support/Bridge/device_keys.json` (0600) and are revoked when that phone is unpaired.
+  - The code allows only 10 wrong guesses in total (kept across restarts). After that, code pairing switches off until you open the Bridge menu on the Mac, which creates a new code.
+  - Unpairing any phone now rotates the code, so a removed phone can't pair again with the code it already knows.
+  - Older phone apps keep working with the code. A new phone app talking to an older Mac falls back to the code automatically. If the Mac no longer knows a phone's key, the phone drops the key and pairs again with the code.
+- **Share-intent data exfiltration (Android):** any app could send Bridge a `file:///data/data/com.link.clipboardsync/…` or Bridge-owned `content://` URI and have Bridge transfer its private files (including the pairing code) to the Mac. Only third-party `content://` URIs are accepted now.
+- **Auto-accept bypasses (both platforms):** folders were always auto-accepted (contrary to SECURITY.md), and a `"resume": true` offer or a re-sent `file_request` skipped confirmation and the executable guard, and could rename an accepted file (e.g. into `.apk`). Folders/executables now always prompt, and resume only applies to transfers the user already accepted.
+- **Gatekeeper quarantine:** files and extracted folders received on the Mac are now tagged with `com.apple.quarantine`, so apps/scripts that arrive over Bridge get the same Gatekeeper check as browser/AirDrop downloads. Added `.terminal`, `.fileloc`, `.shortcut`, `.appex`, and others to the executable list.
+- Removed `QUERY_ALL_PACKAGES` (replaced by a launcher-only `<queries>` block) and narrowed the declared accessibility configuration from `typeAllMask` to the events actually used — both are common malware heuristics that made banking apps and Play Protect flag Bridge.
+- Release builds strip `Log.v/d/i`, and log lines no longer include notification titles or copied-toast text.
+
 ## [1.4.1] - 2026-12-03
 
 ### Fixed

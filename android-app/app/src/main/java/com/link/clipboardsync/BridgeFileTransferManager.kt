@@ -198,8 +198,24 @@ object BridgeFileTransferManager {
         "workflow", "action", "scpt", "scptd", "applescript",
         "py", "rb", "pl", "php", "js", "mjs",
         "webloc", "url", "inetloc",
-        "dylib", "bundle", "kext", "prefpane", "qlgenerator", "mdimporter", "saver", "xpc"
+        "dylib", "bundle", "kext", "prefpane", "qlgenerator", "mdimporter", "saver", "xpc",
+        "terminal", "fileloc", "shortcut", "appex", "osax", "plugin", "framework", "inputplugin", "xapk", "apks", "apkm"
     )
+
+    /**
+     * Folders (archives that may contain anything) and executables always need a tap, matching
+     * SECURITY.md. A "resume" only skips the prompt for a transfer the user already accepted.
+     */
+    internal fun shouldAutoAcceptOffer(
+        isResume: Boolean,
+        resumesAcceptedTransfer: Boolean,
+        autoAcceptEnabled: Boolean,
+        isFolder: Boolean,
+        fileName: String
+    ): Boolean {
+        if (isResume && resumesAcceptedTransfer) return true
+        return autoAcceptEnabled && !isFolder && !isExecutable(fileName)
+    }
 
     fun isExecutable(fileName: String): Boolean {
         val ext = fileName.substringAfterLast('.', "").lowercase()
@@ -270,6 +286,25 @@ object BridgeFileTransferManager {
 
     // MARK: - Outgoing Files (Android -> Mac)
 
+    /**
+     * MainActivity accepts ACTION_SEND from any app, so a malicious app could hand us a URI that
+     * only *Bridge* can read (file:///data/data/<us>/shared_prefs/…, or our own providers) and have
+     * Bridge exfiltrate its private data (pairing code, cached clipboard images) to the Mac.
+     * Only content:// URIs owned by other providers are allowed.
+     */
+    internal fun isSafeOutgoingUri(context: Context, uri: Uri): Boolean =
+        isSafeOutgoingUri(uri.scheme, uri.authority, context.packageName)
+
+    internal fun isSafeOutgoingUri(scheme: String?, authority: String?, ownPackage: String): Boolean {
+        if (!scheme.equals("content", ignoreCase = true)) return false
+        val auth = authority?.lowercase() ?: return false
+        if (auth.isBlank()) return false
+        val own = ownPackage.lowercase()
+        if (auth == own || auth.startsWith("$own.")) return false
+        if (auth == ClipboardImageProvider.AUTHORITY.lowercase()) return false
+        return true
+    }
+
     fun sendFiles(context: Context, uris: List<Uri>) {
         val appCtx = context.applicationContext
         appContext = appCtx
@@ -277,6 +312,10 @@ object BridgeFileTransferManager {
         Log.d(TAG, "sendFiles called with ${uris.size} URIs to $macName")
 
         for (uri in uris) {
+            if (!isSafeOutgoingUri(appCtx, uri)) {
+                Log.w(TAG, "Security: refusing to send URI with scheme='${uri.scheme}' authority='${uri.authority}'")
+                continue
+            }
             try {
                 appCtx.contentResolver.takePersistableUriPermission(
                     uri,
@@ -664,13 +703,16 @@ object BridgeFileTransferManager {
                 }
 
                 val existing = transfers.firstOrNull { it.id == id }
+                val resumesAcceptedTransfer = existing != null &&
+                    existing.direction == TransferDirection.INCOMING &&
+                    existing.status != TransferStatus.WAITING_CONFIRMATION
                 val item: FileTransferItem
                 if (existing != null) {
+                    // Name/type of an existing transfer are fixed at first offer: a "resume" must not be
+                    // able to rename an accepted photo.jpg into app.apk or turn it into a folder.
                     existing.offerHost = resolvedHost
                     existing.offerPort = port
                     existing.offerToken = token
-                    existing.isFolder = isFolder
-                    existing.fileName = targetFileName
                     item = existing
                 } else {
                     val partDir = File(appCtx.cacheDir, "transfers").apply { if (!exists()) mkdirs() }
@@ -693,7 +735,13 @@ object BridgeFileTransferManager {
                 }
                 notifyUi()
 
-                val shouldAutoAccept = (isResume || BridgePrefs.isAutoAcceptFilesEnabled(appCtx)) && (isFolder || !isExecutable(cleanName))
+                val shouldAutoAccept = shouldAutoAcceptOffer(
+                    isResume = isResume,
+                    resumesAcceptedTransfer = resumesAcceptedTransfer,
+                    autoAcceptEnabled = BridgePrefs.isAutoAcceptFilesEnabled(appCtx),
+                    isFolder = item.isFolder,
+                    fileName = item.fileName
+                )
                 if (shouldAutoAccept) {
                     acceptIncomingFile(appCtx, item.id)
                 } else {
