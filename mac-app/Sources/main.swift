@@ -88,8 +88,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             NSApp.applicationIconImage = appIcon
         }
         NSApp.servicesProvider = self
+        BridgeModel.applyDockPolicy()
+        BridgeSettingsWindowController.shared.configure(model: model)
         setupStatusItem()
         setupPopover()
+        NotificationCenter.default.addObserver(forName: .bridgeClosePopover, object: nil, queue: .main) { [weak self] _ in
+            self?.closePopoverAnimated()
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -145,6 +150,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 }
             }
         }
+
     }
     
     private func applyPopoverSize() {
@@ -181,13 +187,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let maxAllowedHeight = max(420, floor(screenVisibleHeight - 36))
         let targetHeight = min(rawTargetHeight, maxAllowedHeight)
         
-        let newSize = NSSize(width: 380, height: targetHeight)
+        let newSize = NSSize(width: BridgeMenuView.width, height: targetHeight)
         if pop.contentSize != newSize {
             pop.contentSize = newSize
         }
         if let window = controller.view.window {
             window.collectionBehavior = Self.popoverWindowBehavior
-            window.backgroundColor = NSColor(red: 0x12 / 255.0, green: 0x14 / 255.0, blue: 0x18 / 255.0, alpha: 1.0)
         }
     }
     
@@ -239,7 +244,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         if let window = pop.contentViewController?.view.window {
             window.collectionBehavior = Self.popoverWindowBehavior
-            window.backgroundColor = NSColor(red: 0x12 / 255.0, green: 0x14 / 255.0, blue: 0x18 / 255.0, alpha: 1.0)
             window.makeKeyAndOrderFront(nil)
             window.orderFrontRegardless()
         }

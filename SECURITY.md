@@ -4,8 +4,9 @@
 
 | Version | Supported | Security Policy |
 | :--- | :---: | :--- |
-| **1.4.0+** | :white_check_mark: | Current stable series with 2048-bit SPEKE PAKE, end-to-end AES-256-GCM control, file transfer, and Phone Mirroring video stream encryption. |
-| **1.3.5** | :white_check_mark: | Previous stable series with 2048-bit SPEKE PAKE authentication and AES-256-GCM control/file transport. |
+| **1.4.5+** | :white_check_mark: | Current release. Adds one-time pairing codes with per-device keys, a 10-guess code budget, Gatekeeper quarantine for received files, and Android share-intent and manifest hardening. |
+| **1.4.0 – 1.4.1** | :warning: | Security fixes only on request. The 6-digit pairing code is a permanent password on these versions: upgrade to `v1.4.5`. |
+| **1.3.5** | :x: | Superseded. Upgrade to `v1.4.5+`. |
 | **1.3.0 – 1.3.2** | :x: | Superseded by `v1.3.5+`. Upgrade to `v1.4.0+` for SPEKE PAKE and encrypted control, file, and mirroring streams. |
 | **< 1.3.0** | :x: | Unsupported. |
 
@@ -24,6 +25,7 @@
 ### 1a. One-Time Pairing Code & Per-Device Keys
 - The 6-digit code is used **only for the first pairing**. Once that handshake succeeds, the Mac generates a random 128-bit device id and a 256-bit secret for that phone and sends them inside the encrypted session (`device_credential`). Every later reconnect runs the same SPEKE handshake with the 256-bit secret as the password, and the `hello` carries only the device id. The secret is never sent in the clear.
 - Keys live in `~/Library/Application Support/Bridge/device_keys.json` (POSIX `0600`) on the Mac and in the app's private storage on Android. Unpairing a phone revokes its key and rotates the 6-digit code. "Unpair all" revokes every key.
+- **Two phones at a time:** while two phones are connected, pairing another phone with the code is refused, even if the code is correct. Phones that already have a device key still reconnect normally.
 - **Code-guess budget:** 10 wrong pairing-code proofs in total (persisted across restarts) switch code pairing off (`denied: pairing_locked`). Opening the Bridge menu on the Mac creates a fresh code and turns pairing back on. Phones that already have a key are not affected. An attacker on the LAN therefore gets at most 10 guesses out of 1,000,000 per code.
 
 ### 2. End-to-End AES-256-GCM Session Encryption (`TCP :8765`)
@@ -51,6 +53,8 @@
 - **SHA-256 Integrity Digests:** Completed transfers verify SHA-256 checksums before moving files out of `.part` staging files.
 - **Path Traversal & Symlink Protection:** Incoming filenames and archive entries are sanitized (`sanitizeFileName`), stripping path separators (`/` and `\`), control characters, null bytes, and leading dots. Folder archive extraction rejects symbolic links to prevent symlink escapes.
 - **Executable Guard & Save Location:** Auto-accepting incoming non-executable files from an authenticated paired device is enabled by default and can be toggled off at any time in Settings (`autoAcceptIncomingFiles`). Even when auto-accept is enabled, both platforms always require manual confirmation for executable, script, bundle, and shortcut extensions (`.app`, `.command`, `.workflow`, `.scpt`, `.sh`, `.py`, `.jar`, `.webloc`, `.apk`, `.dmg`, `.pkg`, `.exe`, etc.) as well as folder archives.
+- **Folders and resumes always confirmed:** folder archives always need manual confirmation, and a `"resume": true` offer or a re-sent `file_request` only resumes a transfer the user already accepted. A resumed transfer can't change the file name or extension.
+- **Gatekeeper quarantine (macOS):** received files and extracted folders get the `com.apple.quarantine` attribute, so apps and scripts that arrive over Bridge get the same Gatekeeper check as browser and AirDrop downloads.
 - **OS Metadata Filtering:** System metadata files (`.DS_Store`, `__MACOSX`, `Thumbs.db`, `.Trashes`, `.Spotlight-V100`, `._*`) are skipped during folder packaging.
 
 ### 6. Encrypted Phone Mirroring Video Stream (`PhoneMirrorStreamCipher`)
@@ -60,9 +64,26 @@
 - Both Android (`PhoneMirrorController`, `ScreenMirrorForegroundService`) and macOS (`PhoneMirrorManager`) reject any non-private/public IP address on the mirror socket.
 
 ### 7. Private Content Protection & Android Manifest Hardening
-- Clipboard text, notification bodies, inline reply text, and remote mirroring text inputs are not logged in plaintext (using redacted lengths or truncated SHA-256 hashes for diagnostics).
+- Clipboard text, notification bodies, inline reply text, and remote mirroring text inputs are not logged in plaintext (using redacted lengths or truncated SHA-256 hashes for diagnostics). Release Android builds strip `Log.v/d/i` entirely.
+- **Clipboard Sync switch:** turning clipboard sync off on either device turns it off on both. While it is off, neither app sends clipboard text or images, and incoming clipboard items are dropped without touching the local clipboard.
+- **Share-intent restriction:** Bridge only accepts third-party `content://` URIs from the Android share sheet. `file://` URIs and Bridge's own `content://` URIs are rejected, so another app can't make Bridge send its private files (such as the pairing code) to the Mac.
+- **Smaller permission footprint:** no `QUERY_ALL_PACKAGES` (a launcher-only `<queries>` block is used instead), and the accessibility service subscribes only to the events it uses instead of `typeAllMask`. Cleartext HTTP is disabled (`usesCleartextTraffic="false"`).
 - `android:allowBackup="false"` prevents cloud backup extraction of local preferences.
 - Internal receivers and helper components (`FileTransferActionReceiver`, `MacAlertDismissReceiver`, `PhoneFinderActionReceiver`, `ScreenMirrorActionReceiver`, `ScreenCaptureConsentActivity`) set `android:exported="false"`.
+
+### 8. Permission Usage
+
+| Permission | Why Bridge needs it | Source |
+| :--- | :--- | :--- |
+| `BIND_NOTIFICATION_LISTENER_SERVICE` | Reads phone notifications and calls to mirror them to the Mac, and sends replies, dismissals and call actions back. | [`BridgeNotificationListenerService.kt`](android-app/app/src/main/java/com/link/clipboardsync/BridgeNotificationListenerService.kt) |
+| `BIND_ACCESSIBILITY_SERVICE` | Detects copy events on Android 10+ and performs taps and text input during Phone Mirroring. Nothing else is read or logged. | [`ClipboardSyncAccessibilityService.kt`](android-app/app/src/main/java/com/link/clipboardsync/ClipboardSyncAccessibilityService.kt) |
+| `FOREGROUND_SERVICE_MEDIA_PROJECTION` | Captures the screen only while a Mirror Phone session you approved is running. | [`ScreenMirrorForegroundService.kt`](android-app/app/src/main/java/com/link/clipboardsync/ScreenMirrorForegroundService.kt) |
+| `ANSWER_PHONE_CALLS`, `READ_PHONE_STATE` | Accept and End Call actions and ringing state, only when Calls on Mac is on. | [`PhoneCallMonitor.kt`](android-app/app/src/main/java/com/link/clipboardsync/PhoneCallMonitor.kt) |
+| `ACCESS_NOTIFICATION_POLICY`, `MODIFY_AUDIO_SETTINGS` | Ringer mode, Do Not Disturb, call mute, volume and Ring Phone from the Mac. | [`PhoneControlManager.kt`](android-app/app/src/main/java/com/link/clipboardsync/PhoneControlManager.kt) |
+| `INTERNET` | Local sockets to the Mac, and HTTPS update checks against GitHub Releases. | [`NetworkSyncClient.kt`](android-app/app/src/main/java/com/link/clipboardsync/NetworkSyncClient.kt) |
+| `CAMERA` | Only while scanning the pairing QR code. Frames are decoded in memory and discarded. | [`MainActivity.kt`](android-app/app/src/main/java/com/link/clipboardsync/MainActivity.kt) |
+| `POST_NOTIFICATIONS` | The ongoing connection notification, transfer progress and mirroring controls. | [`ClipboardSyncForegroundService.kt`](android-app/app/src/main/java/com/link/clipboardsync/ClipboardSyncForegroundService.kt) |
+| `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | Keeps the connection alive while the phone is locked. | [`MainActivity.kt`](android-app/app/src/main/java/com/link/clipboardsync/MainActivity.kt) |
 
 ---
 

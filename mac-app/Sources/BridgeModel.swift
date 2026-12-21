@@ -755,6 +755,32 @@ class BridgeModel: ObservableObject {
     }
     
     /// Opening the menu proves the user is at the Mac: re-enable code pairing if it was locked.
+    // MARK: - Settings window helpers
+
+    static let keyShowInDock = "BridgeShowInDock"
+
+    /// Also show Bridge in the Dock (it always lives in the menu bar).
+    @Published var isShowInDockEnabled: Bool = UserDefaults.standard.bool(forKey: BridgeModel.keyShowInDock) {
+        didSet {
+            UserDefaults.standard.set(isShowInDockEnabled, forKey: Self.keyShowInDock)
+            Self.applyDockPolicy()
+        }
+    }
+
+    static func applyDockPolicy() {
+        let showInDock = UserDefaults.standard.bool(forKey: keyShowInDock)
+        NSApp.setActivationPolicy(showInDock ? .regular : .accessory)
+    }
+
+    func generateNewPairingCode() {
+        server.generateNewPairingCode()
+    }
+
+    /// Wrong pairing codes since the last successful code pairing (pairing pauses at the limit).
+    var wrongPairingCodeCount: Int {
+        UserDefaults.standard.integer(forKey: BridgeServer.codePairingFailuresKey)
+    }
+
     func handleMenuOpened() {
         server.unlockCodePairingIfNeeded()
     }

@@ -1306,6 +1306,55 @@
                     android:layout_marginTop="8dp"
                     android:background="@color/bridge_line" />
 
+                <!-- Clipboard Sync (Synced) -->
+                <LinearLayout
+                    android:id="@+id/rowClipboardSync"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingTop="12dp"
+                    android:paddingBottom="4dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginEnd="12dp"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Clipboard Sync"
+                            android:textColor="@color/bridge_text"
+                            android:fontFamily="@font/plus_jakarta_sans_medium"
+                            android:textSize="15sp" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:text="Copy on your phone or Mac, paste on the other."
+                            android:textColor="@color/bridge_muted"
+                            android:fontFamily="@font/plus_jakarta_sans_regular"
+                            android:textSize="12.5sp" />
+                    </LinearLayout>
+
+                    <androidx.appcompat.widget.SwitchCompat
+                        android:id="@+id/switchClipboardSync"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:checked="true" />
+                </LinearLayout>
+
+                <!-- Divider -->
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginTop="8dp"
+                    android:background="@color/bridge_line" />
+
                 <!-- Get Call on Mac (Synced) -->
                 <LinearLayout
                     android:id="@+id/rowCallsOnMac"

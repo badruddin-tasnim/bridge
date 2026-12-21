@@ -125,6 +125,7 @@ object BridgeNotificationManager {
                 put("macNotifEnabled", BridgePrefs.isMacNotifEnabled(context))
                 put("autoAcceptFiles", BridgePrefs.isAutoAcceptFilesEnabled(context))
                 put("callsOnMacEnabled", BridgePrefs.isCallsOnMacEnabled(context))
+                put("clipboardSyncEnabled", BridgePrefs.isClipboardSyncEnabled(context))
                 put("updatedAt", BridgePrefs.getSettingsUpdatedAt(context))
             }
             client.sendRawJson(json.toString())
@@ -302,6 +303,13 @@ object BridgeNotificationManager {
                         if (!enabled) {
                             PhoneCallMonitor.clearAll()
                         }
+                    }
+                    if (json.has("clipboardSyncEnabled")) {
+                        BridgePrefs.setClipboardSyncEnabled(
+                            context,
+                            json.optBoolean("clipboardSyncEnabled", true),
+                            updateTimestamp = false
+                        )
                     }
                     if (remoteUpdatedAt > 0L) {
                         BridgePrefs.setSettingsUpdatedAt(context, remoteUpdatedAt)

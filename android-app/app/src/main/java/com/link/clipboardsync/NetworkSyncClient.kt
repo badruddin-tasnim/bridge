@@ -673,6 +673,7 @@ class NetworkSyncClient(private val context: Context) {
                     }
                     if (heartbeatTick % 12 == 0) {
                         DeviceStatusMonitor.sendCurrentStatus(context, force = true)
+                        sendRawJson(DeviceProfile.buildJson(context))
                     }
                 } catch (e: Exception) {
                     Log.w(TAG, "Heartbeat ping failed: ${e.message}")
@@ -845,6 +846,7 @@ class NetworkSyncClient(private val context: Context) {
                                         startHeartbeat()
                                         flushPendingClipboard()
                                         DeviceStatusMonitor.sendCurrentStatus(context, force = true)
+                                        sendRawJson(DeviceProfile.buildJson(context))
                                         PhoneMediaManager.sendCurrentStatus(context, forceArtwork = true)
                                         BridgeNotificationListenerService.instance?.syncActiveNotifications()
                                     }
@@ -953,7 +955,10 @@ class NetworkSyncClient(private val context: Context) {
                                             log("Mac lid closed / entering sleep.")
                                             break // Immediately terminate read loop & prepare for reconnect
                                         }
-                                        "clip", "image" -> notifyPayloadReceived(payload)
+                                        "clip", "image" -> {
+                                            // Clipboard sync off: leave the phone clipboard alone.
+                                            if (BridgePrefs.isClipboardSyncEnabled(context)) notifyPayloadReceived(payload)
+                                        }
                                         "ping" -> {
                                             // Acknowledge ping over encrypted channel
                                             writeEncrypted(ClipboardPayload(type = "pong"))

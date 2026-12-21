@@ -72,6 +72,16 @@ public class BridgeNotificationManager: NSObject, ObservableObject, UNUserNotifi
         }
     }
 
+    /// Synced with the phone: copy on one device, paste on the other (both directions).
+    @Published public var isClipboardSyncEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(isClipboardSyncEnabled, forKey: BridgeServer.clipboardSyncEnabledKey)
+            if !isApplyingRemoteSettings {
+                recordLocalSettingsChangeAndSync()
+            }
+        }
+    }
+
     // Mac-Only Settings
     @Published public var isSoundEnabled: Bool {
         didSet { UserDefaults.standard.set(isSoundEnabled, forKey: "bridge_notif_sound_enabled") }
@@ -100,6 +110,7 @@ public class BridgeNotificationManager: NSObject, ObservableObject, UNUserNotifi
         self.isSoundEnabled = UserDefaults.standard.object(forKey: "bridge_notif_sound_enabled") as? Bool ?? true
         self.isMacAlertsForwardingEnabled = UserDefaults.standard.object(forKey: "bridge_mac_alerts_forwarding") as? Bool ?? true
         self.isCallsOnMacEnabled = UserDefaults.standard.object(forKey: "bridge_calls_on_mac_enabled") as? Bool ?? true
+        self.isClipboardSyncEnabled = BridgeServer.isClipboardSyncEnabled
 
         super.init()
 
@@ -128,6 +139,7 @@ public class BridgeNotificationManager: NSObject, ObservableObject, UNUserNotifi
             "macNotifEnabled": isMacAlertsForwardingEnabled,
             "autoAcceptFiles": BridgeFileTransferManager.shared.autoAcceptIncomingFiles,
             "callsOnMacEnabled": isCallsOnMacEnabled,
+            "clipboardSyncEnabled": isClipboardSyncEnabled,
             "updatedAt": settingsUpdatedAt
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: payload),
@@ -201,7 +213,10 @@ public class BridgeNotificationManager: NSObject, ObservableObject, UNUserNotifi
 
     // MARK: - Incoming From Phone
 
-    public func handleIncomingPayload(data: Data) {
+    /// Which phone each mirrored notification came from (by notification id), for two-phone setups.
+    @Published public private(set) var sourceDeviceNames: [String: String] = [:]
+
+    public func handleIncomingPayload(data: Data, deviceName: String? = nil) {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let type = json["type"] as? String else {
             return
@@ -219,6 +234,13 @@ public class BridgeNotificationManager: NSObject, ObservableObject, UNUserNotifi
                     return
                 }
                 if let notif = try? JSONDecoder().decode(BridgeNotification.self, from: data) {
+                    if let deviceName = deviceName {
+                        self.sourceDeviceNames[self.normalizeNotifId(notif.id)] = deviceName
+                        if self.sourceDeviceNames.count > 200 {
+                            let live = Set(self.activeNotifications.map { $0.id })
+                            self.sourceDeviceNames = self.sourceDeviceNames.filter { live.contains($0.key) }
+                        }
+                    }
                     self.processIncomingNotification(notif)
                 }
 
@@ -270,6 +292,9 @@ public class BridgeNotificationManager: NSObject, ObservableObject, UNUserNotifi
         }
         if let callsOnMac = json["callsOnMacEnabled"] as? Bool {
             self.isCallsOnMacEnabled = callsOnMac
+        }
+        if let clipboardSync = json["clipboardSyncEnabled"] as? Bool {
+            self.isClipboardSyncEnabled = clipboardSync
         }
         isApplyingRemoteSettings = false
         NSLog("[BridgeNotif] Applied remote settings_sync: master=\(isMasterNotificationsEnabled), android=\(isMirroringEnabled), mac=\(isMacAlertsForwardingEnabled), autoAcceptFiles=\(BridgeFileTransferManager.shared.autoAcceptIncomingFiles)")
