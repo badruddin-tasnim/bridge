@@ -1,5 +1,6 @@
 package com.link.clipboardsync
 
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.RemoteInput
 import android.content.Context
@@ -62,6 +63,9 @@ class BridgeNotificationListenerService : NotificationListenerService() {
         )
     }
 
+    // Lint (AGP 9) infers @WorkerThread from Bitmap.compress() used to encode 96 px app icons.
+    // Icons are cached per package, so this is ~1 ms once per app on the listener's main thread.
+    @SuppressLint("ThreadConstraint")
     override fun onListenerConnected() {
         super.onListenerConnected()
         instance = this
@@ -109,6 +113,9 @@ class BridgeNotificationListenerService : NotificationListenerService() {
         return false
     }
 
+    // Lint (AGP 9) infers @WorkerThread from Bitmap.compress() used to encode 96 px app icons.
+    // Icons are cached per package, so this is ~1 ms once per app on the listener's main thread.
+    @SuppressLint("ThreadConstraint")
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         processNotificationPosted(sbn, isFullSync = false)
     }
