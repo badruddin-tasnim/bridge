@@ -19,7 +19,7 @@ public class AXNotificationObserver: ObservableObject {
     private var observer: AXObserver?
     private var observerSource: CFRunLoopSource?
     private var isObserving = false
-    private var recentAlertHashes = Set<String>()
+    private var recentAlertSignatures = [String: Date]() // signature -> last seen (accessed on axQueue)
     private var activeCardElements = [String: AXUIElement]() // id -> AXUIElement (accessed on axQueue)
     private var activeCardOrder = [String]()
     private static let maxActiveCardElements = 50
@@ -267,9 +267,72 @@ public class AXNotificationObserver: ObservableObject {
                 }
             }
 
+            // Only inspect real notification banners/alerts. Notification Center also hosts the
+            // widgets panel (Photos "Featured", Weather, Calendar, …); scanning whole windows made
+            // widget text look like notifications and spammed the phone.
+            var notificationElements: [AXUIElement] = []
             for element in elementsToInspect {
+                collectNotificationElements(from: element, into: &notificationElements, depth: 0)
+            }
+            for element in notificationElements {
                 inspectWindowForAlert(element)
             }
+        }
+        pruneRecentAlertSignatures(now: Date())
+    }
+
+    /// macOS (11+) tags each notification card with one of these accessibility subroles.
+    /// Widgets and the Notification Center chrome never carry them.
+    static let notificationSubroles: Set<String> = [
+        "AXNotificationCenterBanner",
+        "AXNotificationCenterAlert"
+    ]
+
+    static func isNotificationSubrole(_ subrole: String?) -> Bool {
+        guard let subrole else { return false }
+        return notificationSubroles.contains(subrole)
+    }
+
+    private func collectNotificationElements(from element: AXUIElement, into results: inout [AXUIElement], depth: Int) {
+        guard depth <= 12, results.count < 24 else { return }
+
+        var subroleRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subroleRef) == .success,
+           Self.isNotificationSubrole(subroleRef as? String) {
+            results.append(element)
+            return
+        }
+
+        var childrenRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &childrenRef) == .success,
+           let children = childrenRef as? [AXUIElement] {
+            for child in children {
+                collectNotificationElements(from: child, into: &results, depth: depth + 1)
+            }
+        }
+    }
+
+    /// Suppresses re-forwarding the same notification text while it stays on screen / in Notification Center.
+    static let duplicateSuppressionWindow: TimeInterval = 30 * 60
+
+    private func shouldSuppressDuplicate(signature: String, now: Date) -> Bool {
+        if let seenAt = recentAlertSignatures[signature],
+           now.timeIntervalSince(seenAt) < Self.duplicateSuppressionWindow {
+            recentAlertSignatures[signature] = now
+            return true
+        }
+        recentAlertSignatures[signature] = now
+        return false
+    }
+
+    private func pruneRecentAlertSignatures(now: Date) {
+        if recentAlertSignatures.count <= 200 { return }
+        recentAlertSignatures = recentAlertSignatures.filter {
+            now.timeIntervalSince($0.value) < Self.duplicateSuppressionWindow
+        }
+        if recentAlertSignatures.count > 200 {
+            let newest = recentAlertSignatures.sorted { $0.value > $1.value }.prefix(200)
+            recentAlertSignatures = Dictionary(uniqueKeysWithValues: newest.map { ($0.key, $0.value) })
         }
     }
 
@@ -363,12 +426,7 @@ public class AXNotificationObserver: ObservableObject {
         }
 
         let signature = "\(appName)|\(title)|\(body)"
-        if recentAlertHashes.contains(signature) { return }
-        recentAlertHashes.insert(signature)
-
-        if recentAlertHashes.count > 50 {
-            recentAlertHashes.removeFirst()
-        }
+        if shouldSuppressDuplicate(signature: signature, now: Date()) { return }
 
         let notifId = "mac_\(Int(Date().timeIntervalSince1970))_\(abs(signature.hashValue % 10000))"
         activeCardElements[notifId] = window

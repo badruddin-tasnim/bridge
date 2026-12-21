@@ -1,9 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Event types and flags mirror exactly what ClipboardSyncAccessibilityService.onServiceConnected()
+     requests at runtime (no typeAllMask). Bridge never reads passwords or sends screen text anywhere:
+     events are only used to notice "Copy" actions, mirror input, and call buttons. -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/accessibility_service_description"
-    android:accessibilityEventTypes="typeAllMask"
+    android:accessibilityEventTypes="typeViewClicked|typeViewLongClicked|typeNotificationStateChanged|typeWindowStateChanged|typeWindowContentChanged|typeViewTextSelectionChanged|typeAnnouncement"
     android:accessibilityFeedbackType="feedbackGeneric"
     android:notificationTimeout="20"
     android:canRetrieveWindowContent="true"
     android:canPerformGestures="true"
+    android:isAccessibilityTool="false"
     android:accessibilityFlags="flagDefault|flagIncludeNotImportantViews|flagReportViewIds|flagRetrieveInteractiveWindows|flagInputMethodEditor" />

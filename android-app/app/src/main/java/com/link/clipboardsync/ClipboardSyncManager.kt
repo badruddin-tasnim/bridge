@@ -40,6 +40,23 @@ object ClipboardSyncManager {
     @Volatile
     var lastInternalMutationAtMs: Long = 0L
 
+    private const val RECENT_IMAGE_WINDOW_MS = 2 * 60_000L
+    private val recentReceivedImages = LinkedHashMap<String, Long>()
+
+    /**
+     * True if this image hash was already put on the phone clipboard in the last 2 minutes.
+     * Stops a repeated Mac image from overwriting text the user just copied.
+     */
+    fun isRecentlyReceivedImage(hash: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+        synchronized(recentReceivedImages) {
+            recentReceivedImages.entries.removeAll { nowMs - it.value >= RECENT_IMAGE_WINDOW_MS }
+            if (recentReceivedImages.containsKey(hash)) return true
+            recentReceivedImages[hash] = nowMs
+            while (recentReceivedImages.size > 32) recentReceivedImages.remove(recentReceivedImages.keys.first())
+            return false
+        }
+    }
+
     private val imageExecutor = Executors.newSingleThreadExecutor()
 
     val history = CopyOnWriteArrayList<HistoryItem>()
@@ -200,6 +217,7 @@ object ClipboardSyncManager {
         }
 
         lastSentHash = hash
+        lastReceivedHash = ""
         init(context)
 
         val client = networkClient
@@ -254,6 +272,7 @@ object ClipboardSyncManager {
                 }
 
                 lastSentHash = hash
+                lastReceivedHash = ""
                 val base64Data = Base64.encodeToString(encodedBytes, Base64.NO_WRAP)
 
                 init(context)

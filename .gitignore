@@ -21,6 +21,10 @@ releases/
 dist/
 *.apk
 *.zip
-
+ 
 # Local agent workspace rules
 .agents/
+
+# Local promo / marketing material (not part of the app)
+brag-output/
+promo/

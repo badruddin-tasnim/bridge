@@ -210,6 +210,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         guard let button = statusItem?.button, let pop = popover else { return }
         BridgeNotificationManager.shared.checkNotificationAuth()
         model.refreshLaunchAtLoginStatus()
+        model.handleMenuOpened()
         model.checkForUpdates(forceNetwork: false)
         applyPopoverSize()
 

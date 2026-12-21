@@ -66,6 +66,12 @@ class BridgeNotificationListenerService : NotificationListenerService() {
         super.onListenerConnected()
         instance = this
         Log.i(TAG, "Bridge Notification Listener connected.")
+        // Android re-binds the notification listener on its own after a force-stop/reboot, but not the
+        // accessibility service. Bring the connection back so Bridge recovers without opening the app
+        // (the foreground service then warns if clipboard capture is still off).
+        if (BridgePrefs.isPaired(this) && !ClipboardSyncForegroundService.isRunning) {
+            ClipboardSyncForegroundService.start(this)
+        }
         PhoneMediaManager.startObserving(this)
         syncActiveNotifications()
     }

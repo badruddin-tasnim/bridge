@@ -358,6 +358,10 @@ class MainActivity : AppCompatActivity(), NetworkSyncClient.SyncListener, Clipbo
         ClipboardSyncManager.init(this)
         ClipboardSyncManager.addHistoryListener(this)
         ClipboardSyncManager.networkClient?.addListener(this)
+        ClipboardSyncManager.networkClient?.nudgeReconnect("app opened")
+        if (OemBackgroundHelper.shouldShowXiaomiGuide(this)) {
+            OemBackgroundHelper.showXiaomiGuide(this)
+        }
         BridgeNotificationManager.addSettingsListener(this)
         BridgeFileTransferManager.addListener(this)
         UpdateChecker.addListener(this, this)
@@ -1679,7 +1683,10 @@ class MainActivity : AppCompatActivity(), NetworkSyncClient.SyncListener, Clipbo
     private fun isAccessibilityServiceEnabled(): Boolean {
         val expectedService = "${packageName}/${ClipboardSyncAccessibilityService::class.java.canonicalName}"
         val enabledServices = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
-        return enabledServices.split(':').any { it.equals(expectedService, ignoreCase = true) }
+        val settingOn = enabledServices.split(':').any { it.equals(expectedService, ignoreCase = true) }
+        // The toggle can read ON while Android has unbound the service (e.g. after a force-stop by
+        // Device care / MIUI cleaner): then phone→Mac clipboard is dead, so treat it as not enabled.
+        return settingOn && ClipboardSyncAccessibilityService.isServiceRunning()
     }
 
     private fun isLocalNetworkAvailable(context: Context): Boolean {
@@ -2069,6 +2076,9 @@ class MainActivity : AppCompatActivity(), NetworkSyncClient.SyncListener, Clipbo
                 userManuallyDisconnected = false
                 showPairingNote("Connected. You're all set.", BannerStyle.CONNECTED)
                 updateUI()
+                if (OemBackgroundHelper.shouldShowXiaomiGuide(this)) {
+                    OemBackgroundHelper.showXiaomiGuide(this)
+                }
             } else {
                 consecutiveFailures++
                 val msg = if (consecutiveFailures >= 2 || userConnectAttempts >= 2) {

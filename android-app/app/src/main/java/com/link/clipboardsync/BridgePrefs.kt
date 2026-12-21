@@ -13,6 +13,8 @@ object BridgePrefs {
     private const val KEY_CODE = "pair_code"
     private const val KEY_MAC_NAME = "mac_name"
     private const val KEY_PAIRED = "paired"
+    private const val KEY_DEVICE_KEY_ID = "device_key_id"
+    private const val KEY_DEVICE_KEY_SECRET = "device_key_secret"
     private const val KEY_NOTIF_MASTER_ENABLED = "notif_master_enabled"
     private const val KEY_NOTIF_SYNC_ENABLED = "notif_sync_enabled"
     private const val KEY_MAC_ALERTS_ENABLED = "mac_alerts_enabled"
@@ -158,8 +160,34 @@ object BridgePrefs {
         prefs(context).edit().putStringSet(KEY_BLACKLISTED_PACKAGES, current).apply()
     }
 
+    /** Per-phone key the Mac issued after code pairing; reconnects use it instead of the 6-digit code. */
+    fun deviceCredential(context: Context): Pair<String, String>? {
+        val p = prefs(context)
+        val id = p.getString(KEY_DEVICE_KEY_ID, null) ?: return null
+        val secret = p.getString(KEY_DEVICE_KEY_SECRET, null) ?: return null
+        return if (isValidCredential(id, secret)) id to secret else null
+    }
+
+    fun saveDeviceCredential(context: Context, id: String, secret: String): Boolean {
+        if (!isValidCredential(id, secret)) return false
+        prefs(context).edit().putString(KEY_DEVICE_KEY_ID, id).putString(KEY_DEVICE_KEY_SECRET, secret).apply()
+        return true
+    }
+
+    fun clearDeviceCredential(context: Context) {
+        prefs(context).edit().remove(KEY_DEVICE_KEY_ID).remove(KEY_DEVICE_KEY_SECRET).apply()
+    }
+
+    internal fun isValidCredential(id: String, secret: String): Boolean =
+        id.length == 32 && secret.length == 64 &&
+            id.all { it in '0'..'9' || it in 'a'..'f' } &&
+            secret.all { it in '0'..'9' || it in 'a'..'f' }
+
     fun saveCandidate(context: Context, host: String?, port: Int, code: String) {
         prefs(context).edit()
+            // Pairing (again) with a code: any old key belongs to a previous pairing.
+            .remove(KEY_DEVICE_KEY_ID)
+            .remove(KEY_DEVICE_KEY_SECRET)
             .putString(KEY_HOST, host ?: "")
             .putInt(KEY_PORT, port)
             .putString(KEY_CODE, code)
@@ -185,6 +213,8 @@ object BridgePrefs {
             .remove(KEY_CODE)
             .remove(KEY_MAC_NAME)
             .remove(KEY_PAIRED)
+            .remove(KEY_DEVICE_KEY_ID)
+            .remove(KEY_DEVICE_KEY_SECRET)
             .apply()
     }
 

@@ -12,6 +12,145 @@ private func expect(_ condition: Bool, _ message: String, file: StaticString = #
     }
 }
 
+private func runReliabilityAndSecurityFixTests() {
+    // Notification Center widgets (Photos "Featured", Weather, …) must never be treated as notifications
+    expect(AXNotificationObserver.isNotificationSubrole("AXNotificationCenterBanner"), "Banner subrole should be captured")
+    expect(AXNotificationObserver.isNotificationSubrole("AXNotificationCenterAlert"), "Alert subrole should be captured")
+    expect(!AXNotificationObserver.isNotificationSubrole(nil), "Missing subrole must not be captured")
+    expect(!AXNotificationObserver.isNotificationSubrole("AXNotificationCenterAlertStack"), "Stack container is not itself a notification")
+    expect(!AXNotificationObserver.isNotificationSubrole("AXUnknown"), "Widget/unknown subrole must not be captured")
+    expect(AXNotificationObserver.duplicateSuppressionWindow >= 60, "Duplicate window should be at least a minute")
+
+    // Same clipboard image must not bounce to the phone repeatedly within the window
+    let window = RecentHashWindow(window: 120)
+    expect(window.shouldSend("img", now: 1000), "First send of an image should go through")
+    expect(!window.shouldSend("img", now: 1001), "Repeat within window should be suppressed")
+    expect(!window.shouldSend("img", now: 1100), "Repeat at +100s should still be suppressed")
+    expect(window.shouldSend("other", now: 1100), "A different image should go through")
+    expect(window.shouldSend("img", now: 1121), "After the window the image may be sent again")
+
+    // Folders & executables always need confirmation; regular files follow the setting
+    expect(BridgeFileTransferManager.shouldAutoAccept(autoAcceptEnabled: true, isFolder: false, isExecutable: false), "Plain file should auto-accept when enabled")
+    expect(!BridgeFileTransferManager.shouldAutoAccept(autoAcceptEnabled: false, isFolder: false, isExecutable: false), "Setting off should prompt")
+    expect(!BridgeFileTransferManager.shouldAutoAccept(autoAcceptEnabled: true, isFolder: true, isExecutable: false), "Folders must prompt")
+    expect(!BridgeFileTransferManager.shouldAutoAccept(autoAcceptEnabled: true, isFolder: false, isExecutable: true), "Executables must prompt")
+
+    // Re-sent file_request may only resume transfers that were already accepted
+    expect(BridgeFileTransferManager.canResumeWithoutPrompt(.paused), "Paused transfer can resume")
+    expect(BridgeFileTransferManager.canResumeWithoutPrompt(.failed("x")), "Failed transfer can resume")
+    expect(!BridgeFileTransferManager.canResumeWithoutPrompt(.waitingConfirmation), "Unconfirmed transfer must not be auto-accepted by a resend")
+    expect(!BridgeFileTransferManager.canResumeWithoutPrompt(.completed), "Completed transfer must not be reopened")
+
+    let newExec = ["Run.terminal", "x.fileloc", "a.shortcut", "Ext.appex"]
+    for name in newExec {
+        let item = FileTransferItem(id: "t", fileName: name, fileSize: 1, expectedSha256: "", direction: .incoming, deviceId: nil, deviceName: "Phone")
+        expect(item.isExecutable, "Expected \(name) to be treated as executable")
+    }
+
+    // Received files get the Gatekeeper quarantine flag
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("bridge_q_\(UUID().uuidString)")
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let inner = dir.appendingPathComponent("run.command")
+    FileManager.default.createFile(atPath: inner.path, contents: Data("echo hi".utf8))
+    BridgeFileTransferManager.applyQuarantine(to: dir)
+    for target in [dir, inner] {
+        let len = getxattr(target.path, "com.apple.quarantine", nil, 0, 0, XATTR_NOFOLLOW)
+        expect(len > 0, "Expected quarantine xattr on \(target.lastPathComponent)")
+    }
+    try? FileManager.default.removeItem(at: dir)
+}
+
+private func runDeviceKeyPairingTests() {
+    let file = FileManager.default.temporaryDirectory
+        .appendingPathComponent("bridge_keys_\(UUID().uuidString)")
+        .appendingPathComponent("device_keys.json")
+    let store = BridgeDeviceKeyStore(fileURL: file)
+    expect(store.count == 0, "New key store should be empty")
+
+    let a = store.issue(deviceName: "Pixel 9 Pro")
+    let b = store.issue(deviceName: "Galaxy S24")
+    expect(BridgeDeviceKeyStore.isWellFormedId(a.id), "Issued id should be 32 lowercase hex chars")
+    expect(a.secret.count == 64 && a.secret.allSatisfy { $0.isHexDigit }, "Secret should be 256-bit hex")
+    expect(a.id != b.id && a.secret != b.secret, "Each phone gets a distinct key")
+    expect(store.secret(for: a.id) == a.secret, "Lookup should return the issued secret")
+    expect(store.secret(for: "../../etc/passwd") == nil, "Malformed ids must be rejected")
+    expect(store.secret(for: String(repeating: "0", count: 32)) == nil, "Unknown ids return nil")
+
+    let attrs = try? FileManager.default.attributesOfItem(atPath: file.path)
+    let perms = (attrs?[.posixPermissions] as? NSNumber)?.intValue ?? 0
+    expect(perms == 0o600, "Key file must be owner-only (got \(String(perms, radix: 8)))")
+
+    let reloaded = BridgeDeviceKeyStore(fileURL: file)
+    expect(reloaded.secret(for: b.id) == b.secret, "Keys should persist across launches")
+
+    reloaded.revoke(id: a.id)
+    expect(reloaded.secret(for: a.id) == nil, "Revoked key must stop working")
+    expect(BridgeDeviceKeyStore(fileURL: file).secret(for: b.id) == b.secret, "Revoking one phone keeps the others")
+    reloaded.revokeAll()
+    expect(BridgeDeviceKeyStore(fileURL: file).count == 0, "Unpair all removes every key")
+    try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+
+    // Code pairing guess budget
+    let gate = BridgeHandshakeGate()
+    var lockedAt = -1
+    for i in 1...BridgeHandshakeGate.maxCodePairingFailures {
+        if gate.recordCodePairingFailure() { lockedAt = i }
+    }
+    expect(lockedAt == BridgeHandshakeGate.maxCodePairingFailures, "Lock should trigger exactly at the budget")
+    expect(gate.isCodePairingLocked, "Code pairing should be locked after the budget")
+    expect(!gate.recordCodePairingFailure(), "Further failures do not re-trigger the lock event")
+    gate.resetCodePairingBudget()
+    expect(!gate.isCodePairingLocked, "Opening the menu / a successful pairing unlocks")
+    _ = gate.recordCodePairingFailure()
+    gate.reset()
+    expect(gate.codePairingFailures == 0, "Full reset clears the budget")
+
+    var persisted = -1
+    let gate3 = BridgeHandshakeGate()
+    gate3.onCodePairingFailuresChanged = { persisted = $0 }
+    gate3.recordCodePairingFailure()
+    expect(persisted == 1, "Budget changes should be reported for persistence")
+    let restored = BridgeHandshakeGate()
+    restored.restoreCodePairingFailures(BridgeHandshakeGate.maxCodePairingFailures)
+    expect(restored.isCodePairingLocked, "A lock must survive an app restart")
+
+    // The SPEKE handshake must work with a 64-hex device key as the password, and a wrong key must fail.
+    let secret = a.secret
+    let clientNonce = BridgeSpeke.generateNonce()
+    let clientScalar = BridgeSpeke.generatePrivateScalar()
+    let clientGen = BridgeSpeke.deriveGenerator(pairingCode: secret, clientNonce: clientNonce)
+    let clientPub = BridgeSpeke.computePublicElement(generator: clientGen, privateScalar: clientScalar)
+    let hello: [String: Any] = ["type": "hello", "text": clientNonce, "data": clientPub, "deviceId": a.id]
+    let gate2 = BridgeHandshakeGate()
+    let challenge = gate2.evaluateHello(jsonObject: hello, pairingCode: secret, remoteIp: "192.168.1.9")
+    if let serverPub = challenge.serverPublicHex, let serverNonce = challenge.serverNonce, let material = challenge.sessionMaterial,
+       let shared = BridgeSpeke.computeSharedSecret(peerPublicHex: serverPub, privateScalar: clientScalar) {
+        let clientMaterial = BridgeSpeke.deriveSessionMaterial(
+            sharedSecretHex: shared, pairingCode: secret, clientNonce: clientNonce, serverNonce: serverNonce,
+            clientPublicHex: clientPub, serverPublicHex: serverPub)
+        let ok = gate2.evaluateAuth(jsonObject: ["hash": clientMaterial.clientProof], sessionMaterial: material,
+                                    clientNonce: clientNonce, remoteIp: "192.168.1.9")
+        expect(ok.authenticated, "Device-key SPEKE handshake should authenticate")
+
+        let wrongNonce = BridgeSpeke.generateNonce()
+        let wrongGen = BridgeSpeke.deriveGenerator(pairingCode: "123456", clientNonce: wrongNonce)
+        let wrongScalar = BridgeSpeke.generatePrivateScalar()
+        let wrongPub = BridgeSpeke.computePublicElement(generator: wrongGen, privateScalar: wrongScalar)
+        let ch2 = gate2.evaluateHello(jsonObject: ["type": "hello", "text": wrongNonce, "data": wrongPub], pairingCode: secret, remoteIp: "192.168.1.10")
+        if let sp = ch2.serverPublicHex, let sn = ch2.serverNonce, let m2 = ch2.sessionMaterial,
+           let sh = BridgeSpeke.computeSharedSecret(peerPublicHex: sp, privateScalar: wrongScalar) {
+            let wm = BridgeSpeke.deriveSessionMaterial(sharedSecretHex: sh, pairingCode: "123456", clientNonce: wrongNonce,
+                                                       serverNonce: sn, clientPublicHex: wrongPub, serverPublicHex: sp)
+            let bad = gate2.evaluateAuth(jsonObject: ["hash": wm.clientProof], sessionMaterial: m2, clientNonce: wrongNonce, remoteIp: "192.168.1.10")
+            expect(!bad.authenticated, "Guessing with a 6-digit code must not match a device key")
+        } else {
+            expect(false, "Second challenge should be issued")
+        }
+    } else {
+        expect(false, "Device-key challenge should be issued")
+    }
+}
+
 private func runLocalIpTests() {
     let allowed = [
         "127.0.0.1", "localhost", "::1",
@@ -1620,6 +1759,8 @@ struct BridgeTestRunner {
         runUniversalMediaControlTests()
         runPhoneMirroringTests()
         runStabilityRegressionTests()
+        runReliabilityAndSecurityFixTests()
+        runDeviceKeyPairingTests()
         do {
             try runPayloadAndVersionTests()
             try runFileTransferSecurityTests()

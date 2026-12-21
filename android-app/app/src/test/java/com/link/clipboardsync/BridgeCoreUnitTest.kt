@@ -733,11 +733,107 @@ class BridgeCoreUnitTest {
     }
 
     @Test
-    fun reconnectBackoff_capsCleanlyAtFiveSeconds() {
-        assertEquals(1500L, NetworkSyncClient.computeReconnectDelayMs(0))
-        assertEquals(1500L, NetworkSyncClient.computeReconnectDelayMs(1))
-        assertEquals(3000L, NetworkSyncClient.computeReconnectDelayMs(2))
-        assertEquals(5000L, NetworkSyncClient.computeReconnectDelayMs(3))
-        assertEquals(5000L, NetworkSyncClient.computeReconnectDelayMs(25))
+    fun reconnectBackoff_growsThenCapsAtOneMinute() {
+        assertEquals(1_500L, NetworkSyncClient.computeReconnectDelayMs(0))
+        assertEquals(1_500L, NetworkSyncClient.computeReconnectDelayMs(1))
+        assertEquals(3_000L, NetworkSyncClient.computeReconnectDelayMs(2))
+        assertEquals(5_000L, NetworkSyncClient.computeReconnectDelayMs(3))
+        assertEquals(10_000L, NetworkSyncClient.computeReconnectDelayMs(4))
+        assertEquals(20_000L, NetworkSyncClient.computeReconnectDelayMs(5))
+        assertEquals(30_000L, NetworkSyncClient.computeReconnectDelayMs(6))
+        assertEquals(60_000L, NetworkSyncClient.computeReconnectDelayMs(7))
+        assertEquals(60_000L, NetworkSyncClient.computeReconnectDelayMs(500))
+    }
+
+    @Test
+    fun reconnect_pausesAfterMaxAttempts_andActiveWindowStaysBounded() {
+        assertFalse(NetworkSyncClient.shouldPauseReconnect(0))
+        assertFalse(NetworkSyncClient.shouldPauseReconnect(NetworkSyncClient.MAX_ACTIVE_RECONNECT_ATTEMPTS - 1))
+        assertTrue(NetworkSyncClient.shouldPauseReconnect(NetworkSyncClient.MAX_ACTIVE_RECONNECT_ATTEMPTS))
+
+        // Total active retry time before pausing should be minutes, not hours.
+        val totalMs = (1..NetworkSyncClient.MAX_ACTIVE_RECONNECT_ATTEMPTS).sumOf { NetworkSyncClient.computeReconnectDelayMs(it) }
+        assertTrue("active window was ${totalMs}ms", totalMs in 3 * 60_000L..10 * 60_000L)
+        // While paused we probe at most ~12x per hour (previously ~720 attempts/hour).
+        assertTrue(NetworkSyncClient.IDLE_PROBE_INTERVAL_MS >= 5 * 60_000L)
+    }
+
+    @Test
+    fun macAlertThrottle_dropsRepeatsWithinWindow_andCapsBursts() {
+        val throttle = BridgeNotificationManager.MacAlertThrottle(duplicateWindowMs = 600_000L, maxPerMinute = 3)
+        val t0 = 1_000_000L
+        assertTrue(throttle.shouldPost("Featured", "Featured", "Photos will appear here when they are featured", t0))
+        // Same widget text re-scanned over and over -> suppressed (this was the spam in the screenshot)
+        for (i in 1..20) {
+            assertFalse(throttle.shouldPost("Featured", "Featured", "Photos will appear here when they are featured", t0 + i * 1_000L))
+        }
+        // Case/whitespace differences are the same alert
+        assertFalse(throttle.shouldPost(" featured", "FEATURED ", "photos will appear here when they are featured", t0 + 30_000L))
+        // Distinct alerts are allowed up to the per-minute cap
+        assertTrue(throttle.shouldPost("Mail", "Alex", "Hi", t0 + 31_000L))
+        assertTrue(throttle.shouldPost("Mail", "Sam", "Yo", t0 + 32_000L))
+        assertFalse(throttle.shouldPost("Mail", "Kim", "Hey", t0 + 33_000L))
+        // After a minute the cap resets
+        assertTrue(throttle.shouldPost("Mail", "Kim", "Hey", t0 + 95_000L))
+    }
+
+    @Test
+    fun repeatedMacImage_isIgnoredWithinWindow() {
+        val h = "img-" + System.nanoTime()
+        val t0 = 10_000_000L
+        assertFalse(ClipboardSyncManager.isRecentlyReceivedImage(h, t0))
+        assertTrue(ClipboardSyncManager.isRecentlyReceivedImage(h, t0 + 500L))
+        assertTrue(ClipboardSyncManager.isRecentlyReceivedImage(h, t0 + 60_000L))
+        assertFalse(ClipboardSyncManager.isRecentlyReceivedImage(h, t0 + 60_000L + 2 * 60_000L))
+    }
+
+    @Test
+    fun deviceCredential_validationAndHelloCarriesOnlyTheId() {
+        val id = "0123456789abcdef0123456789abcdef"
+        val secret = "ab".repeat(32)
+        assertTrue(BridgePrefs.isValidCredential(id, secret))
+        assertFalse(BridgePrefs.isValidCredential(id.uppercase(), secret))
+        assertFalse(BridgePrefs.isValidCredential("../../x", secret))
+        assertFalse(BridgePrefs.isValidCredential(id, "123456"))
+
+        val hello = ClipboardPayload(type = "hello", text = "nonce", data = "pub", deviceId = id, caps = "device_keys")
+        val json = JSONObject(hello.toJsonString())
+        assertEquals(id, json.getString("deviceId"))
+        assertEquals("device_keys", json.getString("caps"))
+        assertFalse("secret must never be sent", hello.toJsonString().contains(secret))
+        assertEquals(id, ClipboardPayload.fromJsonString(hello.toJsonString())?.deviceId)
+        assertNull(ClipboardPayload.fromJsonString(ClipboardPayload(type = "hello").toJsonString())?.deviceId)
+    }
+
+    @Test
+    fun outgoingShareUris_rejectFileSchemeAndBridgeOwnProviders() {
+        val pkg = "com.link.clipboardsync"
+        assertTrue(BridgeFileTransferManager.isSafeOutgoingUri("content", "com.android.providers.media.documents", pkg))
+        assertTrue(BridgeFileTransferManager.isSafeOutgoingUri("content", "media", pkg))
+
+        assertFalse(BridgeFileTransferManager.isSafeOutgoingUri("file", null, pkg))
+        assertFalse(BridgeFileTransferManager.isSafeOutgoingUri("FILE", "", pkg))
+        assertFalse(BridgeFileTransferManager.isSafeOutgoingUri("content", "com.link.clipboardsync.fileprovider", pkg))
+        assertFalse(BridgeFileTransferManager.isSafeOutgoingUri("content", "com.link.clipboardsync.clipboardprovider", pkg))
+        assertFalse(BridgeFileTransferManager.isSafeOutgoingUri("content", "COM.LINK.CLIPBOARDSYNC", pkg))
+        assertFalse(BridgeFileTransferManager.isSafeOutgoingUri("content", null, pkg))
+        assertFalse(BridgeFileTransferManager.isSafeOutgoingUri("http", "example.com", pkg))
+    }
+
+    @Test
+    fun incomingOffers_foldersAndExecutablesNeverAutoAccept_resumeOnlyForAccepted() {
+        fun auto(resume: Boolean, accepted: Boolean, enabled: Boolean, folder: Boolean, name: String) =
+            BridgeFileTransferManager.shouldAutoAcceptOffer(resume, accepted, enabled, folder, name)
+
+        assertTrue(auto(resume = false, accepted = false, enabled = true, folder = false, name = "photo.jpg"))
+        assertFalse(auto(resume = false, accepted = false, enabled = false, folder = false, name = "photo.jpg"))
+        assertFalse(auto(resume = false, accepted = false, enabled = true, folder = true, name = "Stuff.zip"))
+        assertFalse(auto(resume = false, accepted = false, enabled = true, folder = false, name = "evil.apk"))
+        assertFalse(auto(resume = false, accepted = false, enabled = true, folder = false, name = "Run.TERMINAL"))
+        // Previously "resume": true bypassed both the setting and the executable guard
+        assertFalse(auto(resume = true, accepted = false, enabled = false, folder = false, name = "evil.apk"))
+        assertFalse(auto(resume = true, accepted = false, enabled = true, folder = true, name = "Stuff.zip"))
+        // Genuine resume of something the user already accepted continues without a prompt
+        assertTrue(auto(resume = true, accepted = true, enabled = false, folder = false, name = "big.mov"))
     }
 }
